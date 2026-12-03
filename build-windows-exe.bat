@@ -44,6 +44,7 @@ mkdir ".desktop-build"
 xcopy /e /i /y /q "dist" ".desktop-build\dist" >nul
 xcopy /e /i /y /q "dist-server" ".desktop-build\dist-server" >nul
 xcopy /e /i /y /q "electron" ".desktop-build\electron" >nul
+xcopy /e /i /y /q "skin-mods" ".desktop-build\skin-mods" >nul
 copy /y "package.local.json" ".desktop-build\package.json" >nul
 
 set ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/

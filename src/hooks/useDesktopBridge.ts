@@ -29,6 +29,7 @@ interface SyncBeatDesktopApi {
   setCloseToTray: (enabled: boolean) => Promise<DesktopClientState>;
   setGlobalHotkeys: (enabled: boolean) => Promise<DesktopClientState>;
   openDataFolder: () => Promise<boolean>;
+  openSkinModsFolder?: () => Promise<boolean>;
   onPlaybackCommand: (listener: (cmd: DesktopPlaybackCommand) => void) => () => void;
   onStateChange: (listener: (state: DesktopClientState) => void) => () => void;
 }
@@ -121,6 +122,7 @@ export function useDesktopBridge(onCommand?: (cmd: DesktopPlaybackCommand) => vo
   );
 
   const openDataFolder = useCallback(() => api?.openDataFolder(), [api]);
+  const openSkinModsFolder = useCallback(() => api?.openSkinModsFolder?.(), [api]);
 
   return {
     isDesktop,
@@ -132,5 +134,6 @@ export function useDesktopBridge(onCommand?: (cmd: DesktopPlaybackCommand) => vo
     setCloseToTray,
     setGlobalHotkeys,
     openDataFolder,
+    openSkinModsFolder,
   };
 }

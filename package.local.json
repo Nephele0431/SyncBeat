@@ -24,6 +24,7 @@
       "dist/**/*",
       "dist-server/**/*",
       "electron/**/*",
+      "skin-mods/**/*",
       "package.json"
     ],
     "win": {

@@ -24,6 +24,7 @@ mkdir -p .desktop-build
 cp -R dist .desktop-build/dist
 cp -R dist-server .desktop-build/dist-server
 cp -R electron .desktop-build/electron
+cp -R skin-mods .desktop-build/skin-mods
 cp package.local.json .desktop-build/package.json
 
 echo "[3/3] 正在安装 Electron 并封装 macOS .dmg..."

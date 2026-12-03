@@ -18,11 +18,10 @@ function readUrlContext(): {
   const rawRoom = (params.get('room') || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
   const roomCode = rawRoom.length >= 3 && rawRoom.length <= 32 ? rawRoom : 'STUDIO-01';
 
-  const rawSkin = params.get('skin');
-  const skin: OverlaySkin | undefined =
-    rawSkin === 'glass' || rawSkin === 'minimal' || rawSkin === 'vinyl' || rawSkin === 'video'
-      ? rawSkin
-      : undefined;
+  const rawSkin = (params.get('skin') || '').trim();
+  const skin: OverlaySkin | undefined = /^[a-zA-Z0-9][a-zA-Z0-9_-]{1,47}$/.test(rawSkin)
+    ? rawSkin
+    : undefined;
 
   return { mode, roomCode, skin };
 }

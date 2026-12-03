@@ -6,6 +6,7 @@ import {
   Copy,
   Disc3,
   ExternalLink,
+  FolderOpen,
   Gift,
   Layers,
   ListMusic,
@@ -15,6 +16,7 @@ import {
   Play,
   Plus,
   Radio,
+  RefreshCw,
   Search,
   Send,
   Share2,
@@ -27,6 +29,7 @@ import {
 import { useCallback, useRef, useState } from 'react';
 import { type DesktopPlaybackCommand, useDesktopBridge } from '../hooks/useDesktopBridge';
 import { useRoomSync } from '../hooks/useRoomSync';
+import { useSkinMods } from '../hooks/useSkinMods';
 import type { GuardLevel, OverlaySkin, SearchResultItem } from '../types';
 import {
   buildModeUrl,
@@ -120,6 +123,7 @@ export function StudioConsole({
   );
 
   const desktop = useDesktopBridge(handleDesktopCommand);
+  const skinMods = useSkinMods();
 
   const handleSearch = async (e?: React.FormEvent, overrideQuery?: string) => {
     if (e) e.preventDefault();
@@ -1295,7 +1299,7 @@ export function StudioConsole({
                     </div>
 
                     <div className="flex-1 min-h-[380px] p-8 obs-checkerboard flex items-center justify-center bg-slate-200/50 dark:bg-slate-950">
-                      <ObsOverlayRenderer roomState={state} previewMode />
+                      <ObsOverlayRenderer roomState={state} skinMods={skinMods.mods} previewMode />
                     </div>
                   </section>
 
@@ -1307,7 +1311,7 @@ export function StudioConsole({
                       </p>
                     </div>
 
-                    {/* Skin Selector */}
+                    {/* Built-in Skin Selector */}
                     <div className="space-y-2">
                       <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
                         选择官方组件皮肤
@@ -1335,6 +1339,102 @@ export function StudioConsole({
                           </button>
                         ))}
                       </div>
+                    </div>
+
+                    {/* Custom Skin Mods Section */}
+                    <div className="space-y-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-xs font-medium text-slate-600 dark:text-slate-400">
+                          自定义皮肤 Mod（{skinMods.mods.length} 个已加载）
+                        </label>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void skinMods.reload().then((list) =>
+                                notify(`已重新扫描 skin-mods 目录，共加载 ${list.length} 个皮肤 Mod`),
+                              )
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+                          >
+                            <RefreshCw className="w-3 h-3" />
+                            刷新 Mod
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (desktop.isDesktop) {
+                                void desktop.openSkinModsFolder();
+                              } else {
+                                notify(
+                                  `Mod 文件夹路径：${skinMods.userModsDir || 'skin-mods/'}（将皮肤子文件夹放入后点击刷新）`,
+                                );
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+                          >
+                            <FolderOpen className="w-3 h-3" />
+                            打开文件夹
+                          </button>
+                        </div>
+                      </div>
+
+                      {skinMods.mods.length === 0 ? (
+                        <div className="p-3 rounded-lg border border-dashed border-slate-200 dark:border-slate-700 text-xs text-slate-500 dark:text-slate-400">
+                          暂未检测到皮肤 Mod，将包含 manifest.json 与 skin.css 的文件夹放入 skin-mods/ 后点击「刷新 Mod」。
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          {skinMods.mods.map((mod) => {
+                            const selected = state.overlay.skin === mod.id;
+                            return (
+                              <button
+                                key={mod.id}
+                                type="button"
+                                onClick={() =>
+                                  void sync
+                                    .updateOverlay({
+                                      skin: mod.id,
+                                      ...(mod.tokens.accentColor
+                                        ? { accentColor: mod.tokens.accentColor }
+                                        : {}),
+                                    })
+                                    .then(() => notify(`已切换至皮肤 Mod：${mod.name}`))
+                                    .catch((e) => notify(e.message))
+                                }
+                                className={`w-full p-2.5 rounded-lg border text-left transition-colors ${
+                                  selected
+                                    ? 'border-purple-500 bg-purple-50/70 dark:bg-purple-950/30'
+                                    : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <span
+                                      className="w-3.5 h-3.5 rounded-sm border border-black/15 shrink-0"
+                                      style={{ backgroundColor: mod.previewSwatch }}
+                                    />
+                                    <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                      {mod.name}
+                                    </span>
+                                  </div>
+                                  <span className="text-[11px] font-mono tabular-nums text-slate-400 shrink-0">
+                                    v{mod.version}
+                                  </span>
+                                </div>
+                                {mod.description && (
+                                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 line-clamp-2">
+                                    {mod.description}
+                                  </p>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                      <p className="text-[11px] text-slate-400 dark:text-slate-500 font-mono truncate">
+                        目录规范：skin-mods/&lt;皮肤名&gt;/manifest.json + skin.css
+                      </p>
                     </div>
 
                     {/* Display Toggles */}

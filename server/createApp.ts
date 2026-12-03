@@ -16,6 +16,7 @@ import {
   verifyNetEaseCookie,
 } from './mediaProviders.ts';
 import { RoomManager, sanitizeRoomCode } from './roomManager.ts';
+import { loadAllSkinMods } from './skinMods.ts';
 
 export interface SyncBeatAppBundle {
   app: express.Express;
@@ -43,6 +44,14 @@ export function createSyncBeatApp(): SyncBeatAppBundle {
   // ==========================================
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, service: 'SyncBeat Live' });
+  });
+
+  app.get('/api/skin-mods', (_req, res) => {
+    const result = loadAllSkinMods();
+    res.json({
+      mods: result.mods,
+      userModsDir: result.userModsDir,
+    });
   });
 
   app.get('/api/rooms/:roomCode', (req, res) => {

@@ -2,7 +2,36 @@ export type MediaSource = 'netease' | 'bilibili_video' | 'bilibili_audio' | 'dir
 
 export type MediaKind = 'audio' | 'video';
 
-export type OverlaySkin = 'glass' | 'minimal' | 'vinyl' | 'video';
+export type BuiltinOverlaySkin = 'glass' | 'minimal' | 'vinyl' | 'video';
+
+export type OverlaySkin = BuiltinOverlaySkin | (string & {});
+
+export interface OverlaySkinModTokens {
+  surfaceBg?: string;
+  borderColor?: string;
+  textPrimary?: string;
+  textSecondary?: string;
+  textMuted?: string;
+  dividerColor?: string;
+  progressTrackBg?: string;
+  accentColor?: string;
+  blurPx?: number;
+  borderRadiusPx?: number;
+  boxShadow?: string;
+}
+
+export interface OverlaySkinMod {
+  id: string;
+  name: string;
+  version: string;
+  author: string;
+  description: string;
+  baseLayout: BuiltinOverlaySkin;
+  previewSwatch: string;
+  tokens: OverlaySkinModTokens;
+  customCss?: string;
+  sourceDir: 'builtin' | 'user';
+}
 
 export type ClientRole = 'console' | 'remote' | 'overlay' | 'request';
 

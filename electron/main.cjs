@@ -60,6 +60,8 @@ function resolvePortableDataDir() {
 }
 
 const dataDir = resolvePortableDataDir();
+const skinModsDir = path.join(dataDir, 'skin-mods');
+fs.mkdirSync(skinModsDir, { recursive: true });
 const prefsPath = path.join(dataDir, 'desktop-prefs.json');
 
 function loadDesktopPrefs() {
@@ -179,6 +181,10 @@ function updateTrayMenu() {
       label: '打开便携数据目录',
       click: () => void shell.openPath(dataDir),
     },
+    {
+      label: '打开皮肤 Mod 文件夹',
+      click: () => void shell.openPath(skinModsDir),
+    },
     { type: 'separator' },
     {
       label: '退出音律直播台',
@@ -257,6 +263,12 @@ function setupIpcHandlers() {
 
   ipcMain.handle('desktop:open-data-folder', async () => {
     await shell.openPath(dataDir);
+    return true;
+  });
+
+  ipcMain.handle('desktop:open-skin-mods-folder', async () => {
+    fs.mkdirSync(skinModsDir, { recursive: true });
+    await shell.openPath(skinModsDir);
     return true;
   });
 }

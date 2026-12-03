@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('syncbeatDesktop', {
   setCloseToTray: (enabled) => ipcRenderer.invoke('desktop:set-close-to-tray', Boolean(enabled)),
   setGlobalHotkeys: (enabled) => ipcRenderer.invoke('desktop:set-global-hotkeys', Boolean(enabled)),
   openDataFolder: () => ipcRenderer.invoke('desktop:open-data-folder'),
+  openSkinModsFolder: () => ipcRenderer.invoke('desktop:open-skin-mods-folder'),
   onPlaybackCommand: (listener) => {
     const handler = (_event, command) => {
       if (typeof command === 'string' && VALID_COMMANDS.has(command)) {

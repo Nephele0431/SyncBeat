@@ -1,0 +1,40 @@
+/* 淡紫色透明毛玻璃 Mod (lavender-frosted-glass) */
+[data-skin-mod="lavender-frosted-glass"] {
+  position: relative;
+  backdrop-filter: blur(22px) saturate(165%);
+  -webkit-backdrop-filter: blur(22px) saturate(165%);
+}
+
+[data-skin-mod="lavender-frosted-glass"]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.42) 0%,
+    rgba(255, 255, 255, 0.06) 42%,
+    rgba(167, 139, 250, 0.1) 100%
+  );
+}
+
+[data-skin-mod="lavender-frosted-glass"] > * {
+  position: relative;
+  z-index: 1;
+}
+
+[data-skin-mod="lavender-frosted-glass"] [data-skin-role="cover"] {
+  box-shadow: 0 6px 18px rgba(109, 40, 217, 0.22), 0 0 0 1.5px rgba(255, 255, 255, 0.72);
+}
+
+[data-skin-mod="lavender-frosted-glass"] [data-skin-role="progress-fill"] {
+  background: linear-gradient(90deg, #9333ea 0%, #a855f7 55%, #c084fc 100%) !important;
+  box-shadow: 0 0 10px rgba(168, 85, 247, 0.45);
+}
+
+[data-skin-mod="lavender-frosted-glass"] [data-skin-role="queue-item"] {
+  padding: 3px 6px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.34);
+}
