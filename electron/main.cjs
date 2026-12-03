@@ -25,6 +25,7 @@ if (!gotSingleLock) {
 let mainWindow = null;
 let tray = null;
 let httpServer = null;
+let activeRoomManager = null;
 let serverPort = 13880;
 let powerBlockerId = null;
 let isQuitting = false;
@@ -35,13 +36,23 @@ const desktopPrefs = {
   globalHotkeysEnabled: true,
 };
 
+function ensureWritableDir(dir) {
+  fs.mkdirSync(dir, { recursive: true });
+  const probe = path.join(dir, '.write-probe');
+  fs.writeFileSync(probe, 'ok', 'utf8');
+  fs.unlinkSync(probe);
+  return dir;
+}
+
 function resolvePortableDataDir() {
-  // Portable Windows exe exposes PORTABLE_EXECUTABLE_DIR; fall back to exe dir or userData
+  // Portable Windows exe exposes PORTABLE_EXECUTABLE_DIR; fall back gracefully if folder is read-only
   const portableBase = process.env.PORTABLE_EXECUTABLE_DIR;
   if (portableBase) {
-    const dir = path.join(portableBase, 'syncbeat-data');
-    fs.mkdirSync(dir, { recursive: true });
-    return dir;
+    try {
+      return ensureWritableDir(path.join(portableBase, 'syncbeat-data'));
+    } catch {
+      // fall through to userData when portable exe is in a read-only location
+    }
   }
   const userDir = path.join(app.getPath('userData'), 'syncbeat-data');
   fs.mkdirSync(userDir, { recursive: true });
@@ -259,8 +270,9 @@ async function bootDesktopApp() {
 
   const { startStandaloneServer } = require(path.join(__dirname, '..', 'dist-server', 'server.cjs'));
   const preferredPort = Number(process.env.PORT || 13880);
-  const { server, port } = await startStandaloneServer(preferredPort);
+  const { server, port, roomManager } = await startStandaloneServer(preferredPort);
   httpServer = server;
+  activeRoomManager = roomManager;
   serverPort = port;
 
   setupIpcHandlers();
@@ -325,6 +337,9 @@ app.whenReady().then(bootDesktopApp).catch((err) => {
 app.on('before-quit', () => {
   isQuitting = true;
   globalShortcut.unregisterAll();
+  if (activeRoomManager && typeof activeRoomManager.flushPersist === 'function') {
+    activeRoomManager.flushPersist();
+  }
   if (powerBlockerId !== null && powerSaveBlocker.isStarted(powerBlockerId)) {
     powerSaveBlocker.stop(powerBlockerId);
   }

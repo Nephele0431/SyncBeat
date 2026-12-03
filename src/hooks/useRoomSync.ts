@@ -20,6 +20,36 @@ export interface RoomApiError {
   needsPasscode?: boolean;
 }
 
+const DEFAULT_IDLE_IDS = ['idle-1', 'idle-2', 'idle-3'];
+
+function getIdleStorageKey(roomCode: string): string {
+  return `syncbeat_idle_playlist_v1:${roomCode.toUpperCase()}`;
+}
+
+function saveRememberedIdlePlaylist(roomCode: string, tracks: MediaTrack[]): void {
+  try {
+    localStorage.setItem(getIdleStorageKey(roomCode), JSON.stringify(tracks));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function loadRememberedIdlePlaylist(roomCode: string): MediaTrack[] | null {
+  try {
+    const raw = localStorage.getItem(getIdleStorageKey(roomCode));
+    if (raw === null) return null;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as MediaTrack[]) : null;
+  } catch {
+    return null;
+  }
+}
+
+function isUntouchedDefaultIdleList(tracks: MediaTrack[]): boolean {
+  if (tracks.length !== DEFAULT_IDLE_IDS.length) return false;
+  return tracks.every((t, idx) => t.id === DEFAULT_IDLE_IDS[idx]);
+}
+
 export function useRoomSync(roomCode: string, role: ClientRole, deviceLabel?: string) {
   const [roomState, setRoomState] = useState<RoomState | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
@@ -67,9 +97,31 @@ export function useRoomSync(roomCode: string, role: ClientRole, deviceLabel?: st
     fetch(`/api/rooms/${encodeURIComponent(roomCode)}`)
       .then((r) => r.json())
       .then((data: RoomState) => {
-        if (!disposed) {
-          setRoomState(data);
-          setLoading(false);
+        if (disposed) return;
+        setRoomState(data);
+        setLoading(false);
+
+        // If server restarted on an ephemeral container with default 3 tracks, restore locally remembered idle playlist
+        if (role === 'console' && isUntouchedDefaultIdleList(data.idlePlaylist)) {
+          const remembered = loadRememberedIdlePlaylist(roomCode);
+          if (remembered !== null) {
+            const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+            if (hostTokenRef.current) {
+              headers.Authorization = `Bearer ${hostTokenRef.current}`;
+            }
+            fetch(`/api/rooms/${encodeURIComponent(roomCode)}/idle`, {
+              method: 'PUT',
+              headers,
+              body: JSON.stringify({ tracks: remembered, onlyIfDefault: true }),
+            })
+              .then((res) => (res.ok ? res.json() : null))
+              .then((restored: RoomState | null) => {
+                if (!disposed && restored) {
+                  setRoomState(restored);
+                }
+              })
+              .catch(() => {});
+          }
         }
       })
       .catch(() => {
@@ -320,6 +372,7 @@ export function useRoomSync(roomCode: string, role: ClientRole, deviceLabel?: st
           body: JSON.stringify({ track }),
         },
       );
+      saveRememberedIdlePlaylist(roomCode, state.idlePlaylist);
       setRoomState(state);
       return state;
     },
@@ -332,6 +385,7 @@ export function useRoomSync(roomCode: string, role: ClientRole, deviceLabel?: st
         `/api/rooms/${encodeURIComponent(roomCode)}/idle/${encodeURIComponent(trackId)}`,
         { method: 'DELETE' },
       );
+      saveRememberedIdlePlaylist(roomCode, state.idlePlaylist);
       setRoomState(state);
       return state;
     },
@@ -426,6 +480,27 @@ export function useRoomSync(roomCode: string, role: ClientRole, deviceLabel?: st
     return state;
   }, [apiFetch, roomCode]);
 
+  const generateNetEaseQr = useCallback(async () => {
+    return apiFetch<{ unikey: string; url: string; qrDataUrl: string }>(
+      `/api/rooms/${encodeURIComponent(roomCode)}/accounts/netease/qr/generate`,
+      { method: 'POST' },
+    );
+  }, [apiFetch, roomCode]);
+
+  const pollNetEaseQr = useCallback(
+    async (unikey: string) => {
+      return apiFetch<{
+        status: 'waiting' | 'scanned' | 'expired' | 'confirmed';
+        message: string;
+        profile?: AccountProfile;
+      }>(`/api/rooms/${encodeURIComponent(roomCode)}/accounts/netease/qr/poll`, {
+        method: 'POST',
+        body: JSON.stringify({ unikey }),
+      });
+    },
+    [apiFetch, roomCode],
+  );
+
   const loginNetEaseCookie = useCallback(
     async (cookie: string) => {
       return apiFetch<{ ok: boolean; profile: AccountProfile; state: RoomState }>(
@@ -461,6 +536,7 @@ export function useRoomSync(roomCode: string, role: ClientRole, deviceLabel?: st
           body: JSON.stringify(cfg),
         },
       );
+      saveRememberedIdlePlaylist(roomCode, state.idlePlaylist);
       setRoomState(state);
       return state;
     },
@@ -493,6 +569,8 @@ export function useRoomSync(roomCode: string, role: ClientRole, deviceLabel?: st
     pollBiliQr,
     loginBiliCookie,
     logoutBili,
+    generateNetEaseQr,
+    pollNetEaseQr,
     loginNetEaseCookie,
     logoutNetEase,
     exportConfig,

@@ -31,6 +31,11 @@ interface AccountsPanelProps {
   }>;
   onLoginBiliCookie: (cookie: string) => Promise<unknown>;
   onLogoutBili: () => Promise<unknown>;
+  onGenerateNetEaseQr: () => Promise<{ unikey: string; url: string; qrDataUrl: string }>;
+  onPollNetEaseQr: (unikey: string) => Promise<{
+    status: 'waiting' | 'scanned' | 'expired' | 'confirmed';
+    message: string;
+  }>;
   onLoginNetEaseCookie: (cookie: string) => Promise<unknown>;
   onLogoutNetEase: () => Promise<unknown>;
   onNotify: (msg: string) => void;
@@ -42,6 +47,8 @@ export function AccountsPanel({
   onPollBiliQr,
   onLoginBiliCookie,
   onLogoutBili,
+  onGenerateNetEaseQr,
+  onPollNetEaseQr,
   onLoginNetEaseCookie,
   onLogoutNetEase,
   onNotify,
@@ -53,10 +60,20 @@ export function AccountsPanel({
     expired: boolean;
   } | null>(null);
   const [qrLoading, setQrLoading] = useState(false);
+
+  const [neteaseQrState, setNeteaseQrState] = useState<{
+    unikey: string;
+    qrDataUrl: string;
+    statusText: string;
+    expired: boolean;
+  } | null>(null);
+  const [neteaseQrLoading, setNeteaseQrLoading] = useState(false);
+
   const [biliCookieInput, setBiliCookieInput] = useState('');
   const [neteaseCookieInput, setNeteaseCookieInput] = useState('');
   const [submitting, setSubmitting] = useState<'bili' | 'netease' | null>(null);
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const neteasePollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const stopPolling = () => {
     if (pollTimerRef.current) {
@@ -65,7 +82,20 @@ export function AccountsPanel({
     }
   };
 
-  useEffect(() => () => stopPolling(), []);
+  const stopNetEasePolling = () => {
+    if (neteasePollTimerRef.current) {
+      clearInterval(neteasePollTimerRef.current);
+      neteasePollTimerRef.current = null;
+    }
+  };
+
+  useEffect(
+    () => () => {
+      stopPolling();
+      stopNetEasePolling();
+    },
+    [],
+  );
 
   const startBiliQr = async () => {
     stopPolling();
@@ -106,6 +136,48 @@ export function AccountsPanel({
       onNotify(err instanceof Error ? err.message : '获取B站二维码失败');
     } finally {
       setQrLoading(false);
+    }
+  };
+
+  const startNetEaseQr = async () => {
+    stopNetEasePolling();
+    setNeteaseQrLoading(true);
+    try {
+      const qr = await onGenerateNetEaseQr();
+      setNeteaseQrState({
+        unikey: qr.unikey,
+        qrDataUrl: qr.qrDataUrl,
+        statusText: '请使用网易云音乐手机 App 扫描上方二维码',
+        expired: false,
+      });
+
+      neteasePollTimerRef.current = setInterval(async () => {
+        try {
+          const res = await onPollNetEaseQr(qr.unikey);
+          setNeteaseQrState((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  statusText: res.message,
+                  expired: res.status === 'expired',
+                }
+              : null,
+          );
+          if (res.status === 'confirmed') {
+            stopNetEasePolling();
+            setNeteaseQrState(null);
+            onNotify('网易云音乐账号扫码登录成功，已绑定至当前房间服务端会话');
+          } else if (res.status === 'expired') {
+            stopNetEasePolling();
+          }
+        } catch {
+          // keep polling briefly
+        }
+      }, 2500);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '获取网易云二维码失败');
+    } finally {
+      setNeteaseQrLoading(false);
     }
   };
 
@@ -161,7 +233,7 @@ export function AccountsPanel({
           <div className="flex items-start justify-between gap-4">
             <div>
               <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                哔哩哔哩账号（BiliAudioBot 登录能力）
+                哔哩哔哩账号
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
                 支持官方扫码登录或手动填入 SESSDATA，解锁高清 BV 视频与直播弹幕鉴权
@@ -270,10 +342,10 @@ export function AccountsPanel({
           <div className="flex items-start justify-between gap-4">
             <div>
               <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                网易云音乐账号（AwooMusicBot 曲库能力）
+                网易云音乐账号
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                支持免登录直搜；若遇 VIP 受限歌曲，系统已内置 B站自动替补匹配引擎
+                支持官方扫码登录或手动填入 MUSIC_U；免登录也可直搜，遇 VIP 曲目将自动匹配 B站替补音源
               </p>
             </div>
             {netease.loggedIn && (
@@ -305,30 +377,74 @@ export function AccountsPanel({
               </div>
             </div>
           ) : (
-            <form onSubmit={handleNetEaseCookieSubmit} className="space-y-3">
-              <div className="p-4 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-400 space-y-1.5 leading-relaxed">
-                <p className="font-medium text-slate-800 dark:text-slate-200">如何获取网易云 MUSIC_U：</p>
-                <p>1. 在浏览器登录 music.163.com，打开开发者工具（F12）→ Application → Cookies。</p>
-                <p>2. 复制键名为 MUSIC_U 的值粘贴至下方即可完成服务端绑定。</p>
-                <p>3. 不登录同样可以搜索网易云全库，遇到 VIP 歌曲会自动无缝切换至 B站可用音源。</p>
+            <div className="space-y-4">
+              {/* NetEase QR Login Section */}
+              <div className="p-4 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex flex-col items-center text-center gap-3">
+                {neteaseQrState ? (
+                  <>
+                    <img
+                      src={neteaseQrState.qrDataUrl}
+                      alt="网易云音乐扫码登录二维码"
+                      className="w-44 h-44 rounded-lg border border-slate-200 bg-white p-1.5"
+                    />
+                    <p className="text-xs text-slate-600 dark:text-slate-300">
+                      {neteaseQrState.statusText}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => void startNetEaseQr()}
+                      className="flex items-center gap-1.5 text-xs font-medium text-rose-600 hover:text-rose-700"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      刷新二维码
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <QrCode className="w-8 h-8 text-slate-400" />
+                    <div className="space-y-1">
+                      <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
+                        网易云音乐 App 扫码登录
+                      </p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        使用手机网易云音乐扫一扫确认授权，无需手动提取 Cookie
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void startNetEaseQr()}
+                      disabled={neteaseQrLoading}
+                      className="px-4 py-2 text-xs font-medium rounded-lg bg-rose-600 text-white hover:bg-rose-700 disabled:opacity-50 transition-colors"
+                    >
+                      {neteaseQrLoading ? '正在生成二维码...' : '生成网易云登录二维码'}
+                    </button>
+                  </>
+                )}
               </div>
-              <div className="flex gap-2">
-                <input
-                  type="password"
-                  value={neteaseCookieInput}
-                  onChange={(e) => setNeteaseCookieInput(e.target.value)}
-                  placeholder="MUSIC_U=xxxx..."
-                  className="flex-1 px-3 py-2 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 focus:outline-none focus:ring-2 focus:ring-rose-500/30"
-                />
-                <button
-                  type="submit"
-                  disabled={submitting === 'netease'}
-                  className="px-4 py-2 text-xs font-medium rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 hover:opacity-90 whitespace-nowrap"
-                >
-                  {submitting === 'netease' ? '验证中' : '绑定网易云'}
-                </button>
-              </div>
-            </form>
+
+              {/* Manual MUSIC_U fallback */}
+              <form onSubmit={handleNetEaseCookieSubmit} className="space-y-2">
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
+                  或粘贴 MUSIC_U / Cookie 登录
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="password"
+                    value={neteaseCookieInput}
+                    onChange={(e) => setNeteaseCookieInput(e.target.value)}
+                    placeholder="MUSIC_U=xxxx..."
+                    className="flex-1 px-3 py-2 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 focus:outline-none focus:ring-2 focus:ring-rose-500/30"
+                  />
+                  <button
+                    type="submit"
+                    disabled={submitting === 'netease'}
+                    className="px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                  >
+                    {submitting === 'netease' ? '验证中' : '验证绑定'}
+                  </button>
+                </div>
+              </form>
+            </div>
           )}
         </section>
       </div>

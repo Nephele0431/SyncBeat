@@ -645,42 +645,48 @@ export function StudioConsole({
                             启用空闲自动连播
                           </label>
                         </div>
-                        <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                          {state.idlePlaylist.map((track) => (
-                            <div
-                              key={track.id}
-                              className="px-5 py-2.5 flex items-center justify-between gap-3"
-                            >
-                              <div className="flex items-center gap-3 min-w-0">
-                                <CoverArt
-                                  src={track.coverUrl}
-                                  alt={track.title}
-                                  source={track.source}
-                                  className="w-9 h-9"
-                                />
-                                <div className="min-w-0">
-                                  <p className="text-sm font-medium truncate">{track.title}</p>
-                                  <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                                    {track.artist} · {formatSourceLabel(track.source)}
-                                  </p>
-                                </div>
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  void sync
-                                    .removeIdleTrack(track.id)
-                                    .then(() => notify('已从空闲歌单移除'))
-                                    .catch((e) => notify(e.message))
-                                }
-                                className="p-1.5 rounded-md text-slate-400 hover:text-rose-600 transition-colors"
-                                title="移除空闲曲目"
+                        {state.idlePlaylist.length === 0 ? (
+                          <div className="py-8 px-5 text-center text-xs text-slate-500 dark:text-slate-400">
+                            空闲歌单当前为空（已自动记忆当前配置），可在「聚合点歌库」点击歌曲旁的「加入空闲歌单」添加。
+                          </div>
+                        ) : (
+                          <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                            {state.idlePlaylist.map((track) => (
+                              <div
+                                key={track.id}
+                                className="px-5 py-2.5 flex items-center justify-between gap-3"
                               >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          ))}
-                        </div>
+                                <div className="flex items-center gap-3 min-w-0">
+                                  <CoverArt
+                                    src={track.coverUrl}
+                                    alt={track.title}
+                                    source={track.source}
+                                    className="w-9 h-9"
+                                  />
+                                  <div className="min-w-0">
+                                    <p className="text-sm font-medium truncate">{track.title}</p>
+                                    <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                                      {track.artist} · {formatSourceLabel(track.source)}
+                                    </p>
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void sync
+                                      .removeIdleTrack(track.id)
+                                      .then(() => notify('已从空闲歌单移除并保存'))
+                                      .catch((e) => notify(e.message))
+                                  }
+                                  className="p-1.5 rounded-md text-slate-400 hover:text-rose-600 transition-colors"
+                                  title="移除空闲曲目"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </section>
                     </div>
 
@@ -1427,6 +1433,8 @@ export function StudioConsole({
                   onPollBiliQr={sync.pollBiliQr}
                   onLoginBiliCookie={sync.loginBiliCookie}
                   onLogoutBili={sync.logoutBili}
+                  onGenerateNetEaseQr={sync.generateNetEaseQr}
+                  onPollNetEaseQr={sync.pollNetEaseQr}
                   onLoginNetEaseCookie={sync.loginNetEaseCookie}
                   onLogoutNetEase={sync.logoutNetEase}
                   onNotify={notify}

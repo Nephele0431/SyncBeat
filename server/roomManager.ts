@@ -33,6 +33,7 @@ interface RoomSecrets {
 interface ActiveRoom {
   state: RoomState;
   secrets: RoomSecrets;
+  idleCustomized: boolean;
   clients: Map<string, { ws: WebSocket; device: ConnectedDevice }>;
   userCooldowns: Map<string, number>;
   liveBridge: BilibiliLiveBridge;
@@ -45,6 +46,7 @@ interface PersistedRoomSnapshot {
   rules: RequestRuleConfig;
   overlay: OverlayConfig;
   idlePlaylist: MediaTrack[];
+  idleCustomized?: boolean;
   bilibiliRoomId: string;
   queue: MediaTrack[];
 }
@@ -183,7 +185,15 @@ export class RoomManager {
     this.persistTimer = setTimeout(() => {
       this.persistTimer = null;
       this.savePersistedRooms();
-    }, 500);
+    }, 300);
+  }
+
+  flushPersist(): void {
+    if (this.persistTimer) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = null;
+    }
+    this.savePersistedRooms();
   }
 
   private savePersistedRooms(): void {
@@ -201,11 +211,19 @@ export class RoomManager {
           rules: room.state.rules,
           overlay: room.state.overlay,
           idlePlaylist: room.state.idlePlaylist,
+          idleCustomized: room.idleCustomized,
           bilibiliRoomId: room.state.liveBridge.bilibiliRoomId,
           queue: room.state.queue,
         };
       }
-      fs.writeFileSync(STORE_PATH, JSON.stringify(out, null, 2), 'utf8');
+      const payload = JSON.stringify(out, null, 2);
+      const tmpPath = `${STORE_PATH}.tmp`;
+      try {
+        fs.writeFileSync(tmpPath, payload, 'utf8');
+        fs.renameSync(tmpPath, STORE_PATH);
+      } catch {
+        fs.writeFileSync(STORE_PATH, payload, 'utf8');
+      }
     } catch {
       // non-fatal on ephemeral container
     }
@@ -217,7 +235,8 @@ export class RoomManager {
     snap?: PersistedRoomSnapshot,
   ): ActiveRoom {
     const emptyAccount: AccountProfile = { loggedIn: false };
-    const idleList = snap?.idlePlaylist?.length ? snap.idlePlaylist : defaultIdlePlaylist();
+    const hasPersistedIdle = Boolean(snap && Array.isArray(snap.idlePlaylist));
+    const idleList = hasPersistedIdle ? snap!.idlePlaylist : defaultIdlePlaylist();
 
     const state: RoomState = {
       roomCode,
@@ -263,6 +282,7 @@ export class RoomManager {
         hostPasscodeHash: snap?.hostPasscodeHash,
         hostTokens: new Set<string>(),
       },
+      idleCustomized: Boolean(snap?.idleCustomized),
       clients: new Map(),
       userCooldowns: new Map(),
       liveBridge: new BilibiliLiveBridge({
@@ -823,7 +843,8 @@ export class RoomManager {
       embedUrl: item.embedUrl,
     };
     room.state.idlePlaylist.push(track);
-    this.schedulePersist();
+    room.idleCustomized = true;
+    this.flushPersist();
     this.broadcastRoomState(room);
     return room.state;
   }
@@ -831,7 +852,51 @@ export class RoomManager {
   removeIdleTrack(rawCode: string, trackId: string): RoomState {
     const room = this.getOrCreateRoom(rawCode);
     room.state.idlePlaylist = room.state.idlePlaylist.filter((t) => t.id !== trackId);
-    this.schedulePersist();
+    room.idleCustomized = true;
+    this.flushPersist();
+    this.broadcastRoomState(room);
+    return room.state;
+  }
+
+  replaceIdlePlaylist(
+    rawCode: string,
+    tracks: MediaTrack[],
+    onlyIfDefault = false,
+  ): RoomState {
+    const room = this.getOrCreateRoom(rawCode);
+    if (onlyIfDefault && room.idleCustomized) {
+      return room.state;
+    }
+    const sanitized: MediaTrack[] = tracks
+      .filter((t) => t && typeof t.sourceId === 'string' && typeof t.title === 'string')
+      .slice(0, 100)
+      .map((t, index) => ({
+        id: typeof t.id === 'string' && t.id.trim() ? t.id : `idle-${Date.now()}-${index}`,
+        sourceId: String(t.sourceId),
+        bvid: typeof t.bvid === 'string' ? t.bvid : undefined,
+        cid: typeof t.cid === 'number' ? t.cid : undefined,
+        source:
+          t.source === 'netease' ||
+          t.source === 'bilibili_video' ||
+          t.source === 'bilibili_audio' ||
+          t.source === 'direct'
+            ? t.source
+            : 'netease',
+        mediaKind: t.mediaKind === 'video' ? 'video' : 'audio',
+        title: String(t.title).slice(0, 120),
+        artist: String(t.artist || '未知歌手').slice(0, 80),
+        album: typeof t.album === 'string' ? t.album.slice(0, 80) : undefined,
+        coverUrl: typeof t.coverUrl === 'string' ? t.coverUrl : '',
+        durationSec: typeof t.durationSec === 'number' && Number.isFinite(t.durationSec) ? Math.max(0, t.durationSec) : 0,
+        requesterName: '空闲歌单',
+        addedAt: typeof t.addedAt === 'number' ? t.addedAt : Date.now(),
+        isIdleTrack: true,
+        directUrl: typeof t.directUrl === 'string' ? t.directUrl : undefined,
+        embedUrl: typeof t.embedUrl === 'string' ? t.embedUrl : undefined,
+      }));
+    room.state.idlePlaylist = sanitized;
+    room.idleCustomized = true;
+    this.flushPersist();
     this.broadcastRoomState(room);
     return room.state;
   }
@@ -860,13 +925,14 @@ export class RoomManager {
     if (cfg.overlay && typeof cfg.overlay === 'object') {
       room.state.overlay = { ...createDefaultOverlay(), ...cfg.overlay };
     }
-    if (Array.isArray(cfg.idlePlaylist) && cfg.idlePlaylist.length > 0) {
-      room.state.idlePlaylist = cfg.idlePlaylist.slice(0, 50);
+    if (Array.isArray(cfg.idlePlaylist)) {
+      room.state.idlePlaylist = cfg.idlePlaylist.slice(0, 100);
+      room.idleCustomized = true;
     }
     if (typeof cfg.bilibiliRoomId === 'string') {
       room.state.liveBridge.bilibiliRoomId = cfg.bilibiliRoomId.replace(/\D/g, '');
     }
-    this.schedulePersist();
+    this.flushPersist();
     this.broadcastRoomState(room);
     return room.state;
   }

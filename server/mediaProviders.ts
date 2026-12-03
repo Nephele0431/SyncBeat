@@ -819,6 +819,127 @@ export async function verifyBilibiliCookie(rawCookie: string): Promise<AccountPr
   };
 }
 
+export async function generateNetEaseQrLogin(): Promise<{
+  unikey: string;
+  url: string;
+  qrDataUrl: string;
+}> {
+  const res = await fetch('https://music.163.com/api/login/qrcode/unikey?type=1', {
+    method: 'POST',
+    headers: {
+      'User-Agent': UA,
+      Referer: 'https://music.163.com/',
+      Cookie: 'os=pc; appver=2.9.7',
+    },
+    signal: AbortSignal.timeout(7000),
+  });
+  if (!res.ok) {
+    throw new Error('无法连接网易云音乐扫码登录接口，请稍后重试');
+  }
+  const json = (await res.json()) as {
+    code?: number;
+    unikey?: string;
+  };
+  if (json.code !== 200 || !json.unikey) {
+    throw new Error('网易云音乐二维码生成失败');
+  }
+  const url = `https://music.163.com/login?codekey=${encodeURIComponent(json.unikey)}`;
+  const qrDataUrl = await QRCode.toDataURL(url, {
+    width: 240,
+    margin: 2,
+    color: { dark: '#0f172a', light: '#ffffff' },
+  });
+  return {
+    unikey: json.unikey,
+    url,
+    qrDataUrl,
+  };
+}
+
+export async function pollNetEaseQrLogin(unikey: string): Promise<{
+  status: 'waiting' | 'scanned' | 'expired' | 'confirmed';
+  message: string;
+  cookieString?: string;
+  profile?: AccountProfile;
+}> {
+  const res = await fetch(
+    `https://music.163.com/api/login/qrcode/client/login?type=1&key=${encodeURIComponent(unikey)}`,
+    {
+      method: 'POST',
+      headers: {
+        'User-Agent': UA,
+        Referer: 'https://music.163.com/',
+        Cookie: 'os=pc; appver=2.9.7',
+      },
+      signal: AbortSignal.timeout(7000),
+    },
+  );
+  if (!res.ok) {
+    throw new Error('网易云音乐登录状态轮询失败');
+  }
+  const json = (await res.json()) as {
+    code?: number;
+    message?: string;
+    nickname?: string;
+    avatarUrl?: string;
+  };
+
+  if (json.code === 801) {
+    return { status: 'waiting', message: '等待使用网易云音乐 App 扫码' };
+  }
+  if (json.code === 802) {
+    const who = json.nickname ? `（${json.nickname}）` : '';
+    return { status: 'scanned', message: `已扫码${who}，请在手机上点击确认登录` };
+  }
+  if (json.code === 800) {
+    return { status: 'expired', message: '二维码已失效，请重新生成' };
+  }
+  if (json.code === 803) {
+    const cookieParts: string[] = [];
+    const rawSetCookies =
+      typeof res.headers.getSetCookie === 'function'
+        ? res.headers.getSetCookie()
+        : (res.headers.get('set-cookie') || '').split(/,(?=\s*[A-Za-z0-9_-]+=)/);
+
+    for (const c of rawSetCookies) {
+      const pair = c.split(';')[0]?.trim();
+      if (pair && pair.includes('=')) {
+        const key = pair.split('=')[0]?.trim();
+        if (key && !cookieParts.some((p) => p.startsWith(`${key}=`))) {
+          cookieParts.push(pair);
+        }
+      }
+    }
+
+    const cookieString = cookieParts.join('; ');
+    if (!cookieString.includes('MUSIC_U=')) {
+      throw new Error('扫码成功但未获取到网易云登录凭证，请重试');
+    }
+
+    let profile: AccountProfile;
+    try {
+      profile = await verifyNetEaseCookie(cookieString);
+    } catch {
+      profile = {
+        loggedIn: true,
+        nickname: json.nickname || '网易云用户',
+        avatarUrl: normalizeCoverUrl(json.avatarUrl),
+        vipLabel: '已登录',
+        updatedAt: Date.now(),
+      };
+    }
+
+    return {
+      status: 'confirmed',
+      message: '网易云音乐账号登录成功',
+      cookieString,
+      profile,
+    };
+  }
+
+  return { status: 'waiting', message: json.message || '等待扫码确认...' };
+}
+
 export async function verifyNetEaseCookie(rawCookie: string): Promise<AccountProfile> {
   const cleaned = rawCookie.trim();
   const cookieHeader = cleaned.includes('MUSIC_U=') ? cleaned : `MUSIC_U=${cleaned}`;

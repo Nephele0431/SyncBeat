@@ -4,12 +4,14 @@ import { Readable } from 'node:stream';
 import express from 'express';
 import QRCode from 'qrcode';
 import { WebSocketServer } from 'ws';
-import type { ClientRole, GuardLevel, SearchResultItem } from '../src/types.ts';
+import type { ClientRole, GuardLevel, MediaTrack, SearchResultItem } from '../src/types.ts';
 import {
   generateBiliQrLogin,
+  generateNetEaseQrLogin,
   isAllowedProxyUrl,
   parseDirectInputOrSearch,
   pollBiliQrLogin,
+  pollNetEaseQrLogin,
   verifyBilibiliCookie,
   verifyNetEaseCookie,
 } from './mediaProviders.ts';
@@ -212,6 +214,19 @@ export function createSyncBeatApp(): SyncBeatAppBundle {
     res.json(state);
   });
 
+  app.put('/api/rooms/:roomCode/idle', (req, res) => {
+    const code = requireHost(req, res);
+    if (!code) return;
+    const tracks = Array.isArray(req.body?.tracks) ? (req.body.tracks as MediaTrack[]) : null;
+    if (!tracks) {
+      res.status(400).json({ error: '无效的空闲歌单列表' });
+      return;
+    }
+    const onlyIfDefault = Boolean(req.body?.onlyIfDefault);
+    const state = roomManager.replaceIdlePlaylist(code, tracks, onlyIfDefault);
+    res.json(state);
+  });
+
   // ==========================================
   // Portable Config Export / Import & QR Share
   // ==========================================
@@ -355,6 +370,40 @@ export function createSyncBeatApp(): SyncBeatAppBundle {
     if (!code) return;
     const state = roomManager.clearBilibiliSession(code);
     res.json(state);
+  });
+
+  app.post('/api/rooms/:roomCode/accounts/netease/qr/generate', async (req, res) => {
+    const code = requireHost(req, res);
+    if (!code) return;
+    try {
+      const qr = await generateNetEaseQrLogin();
+      res.json(qr);
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : '网易云二维码获取失败' });
+    }
+  });
+
+  app.post('/api/rooms/:roomCode/accounts/netease/qr/poll', async (req, res) => {
+    const code = requireHost(req, res);
+    if (!code) return;
+    const unikey = String(req.body?.unikey || '').trim();
+    if (!unikey) {
+      res.status(400).json({ error: '缺少 unikey' });
+      return;
+    }
+    try {
+      const result = await pollNetEaseQrLogin(unikey);
+      if (result.status === 'confirmed' && result.cookieString && result.profile) {
+        roomManager.setNetEaseSession(code, result.cookieString, result.profile);
+      }
+      res.json({
+        status: result.status,
+        message: result.message,
+        profile: result.profile,
+      });
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : '轮询网易云登录状态失败' });
+    }
   });
 
   app.post('/api/rooms/:roomCode/accounts/netease/cookie', async (req, res) => {

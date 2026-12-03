@@ -16,9 +16,10 @@ function resolveDistDir(): string {
 export async function startStandaloneServer(preferredPort?: number): Promise<{
   server: http.Server;
   port: number;
+  roomManager: ReturnType<typeof createSyncBeatApp>['roomManager'];
 }> {
   const startPort = preferredPort || Number(process.env.PORT || 3000);
-  const { app, attachWebSocket } = createSyncBeatApp();
+  const { app, roomManager, attachWebSocket } = createSyncBeatApp();
 
   const distDir = resolveDistDir();
   app.use(express.static(distDir));
@@ -50,13 +51,22 @@ export async function startStandaloneServer(preferredPort?: number): Promise<{
 
   const boundPort = await tryListen(startPort, 20);
   printServerUrls(boundPort);
-  return { server, port: boundPort };
+  return { server, port: boundPort, roomManager };
 }
 
 // Run directly when invoked via `node dist-server/server.cjs`
 if (typeof require !== 'undefined' && require.main === module) {
-  startStandaloneServer().catch((err) => {
-    console.error('启动音律直播台失败:', err);
-    process.exit(1);
-  });
+  startStandaloneServer()
+    .then(({ roomManager, server }) => {
+      const shutdown = () => {
+        roomManager.flushPersist();
+        server.close(() => process.exit(0));
+      };
+      process.once('SIGINT', shutdown);
+      process.once('SIGTERM', shutdown);
+    })
+    .catch((err) => {
+      console.error('启动音律直播台失败:', err);
+      process.exit(1);
+    });
 }
