@@ -8,7 +8,7 @@ echo "  音律直播台 · SyncBeat Live macOS 桌面端打包 (.dmg)"
 echo "=================================================="
 
 if ! command -v node >/dev/null 2>&1; then
-  echo "[错误] 本机未检测到 Node.js，请先安装 Node.js 20 LTS：https://nodejs.org/"
+  echo "[错误] 本机未检测到 Node.js，请先安装 Node.js 24 LTS：https://nodejs.org/"
   exit 1
 fi
 

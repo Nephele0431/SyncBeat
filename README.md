@@ -30,7 +30,7 @@
 
 ### 方式二：本地一键打包
 
-需要本机已安装 Node.js 20 LTS：
+需要本机已安装 Node.js 24 LTS：
 
 - **Windows**：双击运行 `build-windows-exe.bat`，成品输出在 `release/` 目录。
 - **macOS**：终端执行 `chmod +x build-mac-dmg.sh && ./build-mac-dmg.sh`，成品输出在 `release/` 目录。

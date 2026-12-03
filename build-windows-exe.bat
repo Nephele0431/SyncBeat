@@ -13,7 +13,7 @@ echo.
 
 where node >nul 2>nul
 if %errorlevel% neq 0 (
-  echo [错误] 本机未检测到 Node.js，请先安装 Node.js 20 LTS：https://nodejs.org/
+  echo [错误] 本机未检测到 Node.js，请先安装 Node.js 24 LTS：https://nodejs.org/
   pause
   exit /b 1
 )
