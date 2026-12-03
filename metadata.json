@@ -1,0 +1,6 @@
+{
+  "name": "音律直播台 · SyncBeat Live",
+  "description": "融合多音源点歌、网易云与B站音视频解析、账号扫码登录、OBS透明组件与多端实时同步的跨设备直播点歌台。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

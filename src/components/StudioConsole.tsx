@@ -1,0 +1,1427 @@
+import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpToLine,
+  Check,
+  Copy,
+  Disc3,
+  Download,
+  ExternalLink,
+  Gift,
+  Layers,
+  ListMusic,
+  Lock,
+  MessageSquare,
+  Moon,
+  Play,
+  Plus,
+  Radio,
+  Search,
+  Send,
+  Share2,
+  SlidersHorizontal,
+  Sun,
+  Trash2,
+  Unplug,
+  UserCheck,
+} from 'lucide-react';
+import { useState } from 'react';
+import { useRoomSync } from '../hooks/useRoomSync';
+import type { GuardLevel, OverlaySkin, SearchResultItem } from '../types';
+import {
+  buildModeUrl,
+  formatDuration,
+  formatGuardLabel,
+  formatPlayCount,
+  formatSourceLabel,
+  formatTimeClock,
+} from '../utils/format';
+import { AccountsPanel, PortabilityPanel } from './AccountAndPortabilityPanels';
+import { CoverArt } from './CoverArt';
+import { MediaPlayerEngine } from './MediaPlayerEngine';
+import { ObsOverlayRenderer } from './ObsOverlayView';
+
+type ConsoleTab = 'console' | 'search' | 'danmaku' | 'overlay' | 'accounts' | 'portability';
+
+interface StudioConsoleProps {
+  roomCode: string;
+  onSwitchRoom: (nextCode: string) => void;
+  darkMode: boolean;
+  onToggleDarkMode: () => void;
+}
+
+const NAV_ITEMS: Array<{ id: ConsoleTab; label: string; icon: typeof ListMusic }> = [
+  { id: 'console', label: '播控与队列', icon: ListMusic },
+  { id: 'search', label: '聚合点歌库', icon: Search },
+  { id: 'danmaku', label: '弹幕与规则', icon: SlidersHorizontal },
+  { id: 'overlay', label: 'OBS 透明组件', icon: Layers },
+  { id: 'accounts', label: '账号与音源', icon: UserCheck },
+  { id: 'portability', label: '多端互联', icon: Share2 },
+];
+
+export function StudioConsole({
+  roomCode,
+  onSwitchRoom,
+  darkMode,
+  onToggleDarkMode,
+}: StudioConsoleProps) {
+  const sync = useRoomSync(roomCode, 'console', '桌面主控台');
+  const [activeTab, setActiveTab] = useState<ConsoleTab>('console');
+  const [toast, setToast] = useState('');
+
+  // Search state
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchSource, setSearchSource] = useState<'auto' | 'netease' | 'bilibili_video' | 'bilibili_audio'>('auto');
+  const [searchResults, setSearchResults] = useState<SearchResultItem[]>([]);
+  const [searching, setSearching] = useState(false);
+
+  // Live bridge & danmaku test state
+  const [biliRoomInput, setBiliRoomInput] = useState('');
+  const [connectingLive, setConnectingLive] = useState(false);
+  const [testUser, setTestUser] = useState('测试观众');
+  const [testGuard, setTestGuard] = useState<GuardLevel>(0);
+  const [testCmd, setTestCmd] = useState('点歌 稻香');
+  const [sendingTest, setSendingTest] = useState(false);
+
+  // Blacklist input
+  const [blacklistDraft, setBlacklistDraft] = useState('');
+  const [passcodePrompt, setPasscodePrompt] = useState('');
+  const [copiedObs, setCopiedObs] = useState(false);
+
+  const notify = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => {
+      setToast((curr) => (curr === msg ? '' : curr));
+    }, 3200);
+  };
+
+  const state = sync.roomState;
+
+  const handleSearch = async (e?: React.FormEvent, overrideQuery?: string) => {
+    if (e) e.preventDefault();
+    const q = (overrideQuery ?? searchQuery).trim();
+    if (!q) return;
+    setSearching(true);
+    try {
+      const list = await sync.searchTracks(q, searchSource);
+      setSearchResults(list);
+      if (list.length === 0) {
+        notify('未检索到相关曲目，可尝试输入歌曲名、BV 号或完整链接');
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '搜索失败');
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const handleEnqueue = async (item: SearchResultItem, pin = false) => {
+    try {
+      const res = await sync.enqueueTrack(item, {
+        requesterName: '主播点歌',
+        bypassRules: true,
+        pin,
+      });
+      notify(res.message);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '点歌失败');
+    }
+  };
+
+  const handleConnectLive = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetRoom = biliRoomInput.trim() || state?.liveBridge.bilibiliRoomId || '';
+    if (!targetRoom) {
+      notify('请输入 B站直播间房间号');
+      return;
+    }
+    setConnectingLive(true);
+    try {
+      const next = await sync.connectBilibiliLive(targetRoom);
+      notify(next.liveBridge.statusMessage || '已发起直播间弹幕连接');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '直播间连接失败');
+    } finally {
+      setConnectingLive(false);
+    }
+  };
+
+  const handleSendTestCommand = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!testCmd.trim()) return;
+    setSendingTest(true);
+    try {
+      const res = await sync.sendTestDanmaku({
+        kind: 'danmaku',
+        username: testUser.trim() || '测试观众',
+        content: testCmd.trim(),
+        guardLevel: testGuard,
+      });
+      if (res.resultNote) notify(res.resultNote);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '测试发送失败');
+    } finally {
+      setSendingTest(false);
+    }
+  };
+
+  const handleSendTestGift = async () => {
+    try {
+      const res = await sync.sendTestDanmaku({
+        kind: 'gift',
+        username: testUser.trim() || '测试观众',
+        giftName: '电池礼物',
+        num: 1,
+        totalCoinYuan: Math.max(5, state?.rules.giftPinThresholdCoin || 5),
+      });
+      if (res.resultNote) notify(res.resultNote);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '礼物触发测试失败');
+    }
+  };
+
+  const handleCopyObsUrl = async () => {
+    if (!state) return;
+    const url = buildModeUrl('overlay', state.roomCode, state.overlay.skin);
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedObs(true);
+      notify('OBS 浏览器源地址已复制，可直接粘贴到 OBS Studio');
+      setTimeout(() => setCopiedObs(false), 1800);
+    } catch {
+      notify('复制失败，请手动选中文本框复制');
+    }
+  };
+
+  const handleUnlockHost = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await sync.verifyPasscode(passcodePrompt);
+      setPasscodePrompt('');
+      notify('主控口令验证成功');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '口令验证失败');
+    }
+  };
+
+  const activeNavTitle = NAV_ITEMS.find((n) => n.id === activeTab)?.label || '播控与队列';
+
+  return (
+    <div className="min-h-screen flex bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+      {/* Desktop Sidebar (240px) */}
+      <aside className="hidden lg:flex lg:flex-col w-60 shrink-0 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+        <div className="h-16 px-5 flex items-center border-b border-slate-200 dark:border-slate-800">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-7 h-7 rounded-lg bg-rose-600 text-white flex items-center justify-center shrink-0">
+              <Disc3 className="w-4 h-4" />
+            </div>
+            <span className="text-base font-bold tracking-tight whitespace-nowrap truncate">
+              音律直播台
+            </span>
+          </div>
+        </div>
+
+        <nav className="flex-1 p-3 space-y-1">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`w-full flex items-center gap-2.5 px-3 py-2.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap ${
+                  active
+                    ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Real Connection Summary in Sidebar Footer */}
+        <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-2 text-xs text-slate-500 dark:text-slate-400">
+          <div className="flex items-center justify-between">
+            <span>同步通道</span>
+            <span className={sync.wsConnected ? 'text-emerald-600 dark:text-emerald-400 font-medium' : 'text-amber-600'}>
+              {sync.wsConnected ? 'WebSocket 已连接' : '重连中'}
+            </span>
+          </div>
+          <div className="flex items-center justify-between">
+            <span>直播弹幕</span>
+            <span className={state?.liveBridge.connected ? 'text-emerald-600 dark:text-emerald-400 font-medium' : ''}>
+              {state?.liveBridge.connected ? `房间 ${state.liveBridge.bilibiliRoomId}` : '未连接'}
+            </span>
+          </div>
+          <div className="flex items-center justify-between">
+            <span>在线设备</span>
+            <span className="font-mono tabular-nums">{state?.devices.length || 1} 台</span>
+          </div>
+          <a
+            href="/api/package/download"
+            download="SyncBeat-Live-Portable.zip"
+            onClick={() => notify('正在生成并下载本地便携打包版 SyncBeat-Live-Portable.zip')}
+            className="mt-2 w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" />
+            下载本地打包版 (.zip)
+          </a>
+        </div>
+      </aside>
+
+      {/* Main Content Shell */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Clean 3-Zone Top Bar */}
+        <header className="h-16 px-4 sm:px-6 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4 sticky top-0 z-20">
+          <div className="flex items-center gap-2 text-sm min-w-0">
+            <span className="font-semibold text-slate-900 dark:text-slate-100 lg:hidden whitespace-nowrap">
+              音律直播台
+            </span>
+            <span className="text-slate-300 dark:text-slate-700 lg:hidden">/</span>
+            <span className="text-slate-500 dark:text-slate-400 hidden lg:inline whitespace-nowrap">
+              {state?.roomName || '直播间'}
+            </span>
+            <span className="text-slate-300 dark:text-slate-700 hidden lg:inline">/</span>
+            <span className="font-medium text-slate-900 dark:text-slate-100 truncate">
+              {activeNavTitle}
+            </span>
+            <span className="text-slate-300 dark:text-slate-700 hidden sm:inline">·</span>
+            <span className="hidden sm:inline text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
+              房间 {roomCode}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={onToggleDarkMode}
+              className="w-9 h-9 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              aria-label={darkMode ? '切换浅色主题' : '切换深色主题'}
+              title={darkMode ? '切换浅色主题' : '切换深色主题'}
+            >
+              {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('portability')}
+              className="px-4 py-2 text-xs font-medium rounded-lg bg-rose-600 text-white hover:bg-rose-700 transition-colors whitespace-nowrap shrink-0"
+            >
+              多端同步与 OBS
+            </button>
+          </div>
+        </header>
+
+        {/* Mobile Tab Navigation */}
+        <div className="lg:hidden flex items-center gap-1 overflow-x-auto px-4 py-2 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800">
+          {NAV_ITEMS.map((item) => {
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap shrink-0 transition-colors ${
+                  active
+                    ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                {item.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Main Workspace Container */}
+        <main className="flex-1 w-full max-w-[1280px] mx-auto px-4 sm:px-6 py-6 space-y-6">
+          {/* Host Passcode Prompt if Locked */}
+          {sync.authRequired && (
+            <form
+              onSubmit={handleUnlockHost}
+              className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3"
+            >
+              <div className="flex items-center gap-2 text-sm font-medium text-amber-900 dark:text-amber-200">
+                <Lock className="w-4 h-4 shrink-0" />
+                <span>此房间已设置主控口令，请输入口令解锁播控与配置权限</span>
+              </div>
+              <div className="flex items-center gap-2 w-full sm:w-auto">
+                <input
+                  type="password"
+                  value={passcodePrompt}
+                  onChange={(e) => setPasscodePrompt(e.target.value)}
+                  placeholder="输入主控口令"
+                  className="flex-1 sm:w-44 px-3 py-1.5 text-sm rounded-lg border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900"
+                />
+                <button
+                  type="submit"
+                  className="px-4 py-1.5 text-xs font-medium rounded-lg bg-amber-700 text-white hover:bg-amber-800 whitespace-nowrap"
+                >
+                  解锁
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* Toast Feedback Banner */}
+          {toast && (
+            <div className="fixed bottom-5 right-5 z-50 max-w-sm px-4 py-3 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-medium shadow-lg border border-slate-800 dark:border-slate-300">
+              {toast}
+            </div>
+          )}
+
+          {sync.loading || !state ? (
+            <div className="space-y-4">
+              <div className="h-36 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 animate-pulse" />
+              <div className="h-64 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 animate-pulse" />
+            </div>
+          ) : (
+            <>
+              {/* ========================================== */}
+              {/* TAB 1: STUDIO CONSOLE & LIVE QUEUE         */}
+              {/* ========================================== */}
+              {activeTab === 'console' && (
+                <div className="space-y-6">
+                  {/* Unified Audio/Video Media Player Engine */}
+                  <MediaPlayerEngine
+                    playback={state.playback}
+                    onUpdatePlayback={sync.updatePlayback}
+                    onNext={() => sync.queueAction('next')}
+                    onProgressSync={sync.sendPlaybackProgress}
+                  />
+
+                  {/* Compact KPI Overview Strip (Clean Typographic Metrics, Zero Pills) */}
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                    <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3.5">
+                      <div className="text-xs text-slate-500 dark:text-slate-400">待播队列</div>
+                      <div className="text-xl font-semibold font-mono tabular-nums mt-1">
+                        {state.queue.length}
+                        <span className="text-xs font-normal text-slate-400 ml-1">
+                          / {state.rules.maxQueueSize} 首
+                        </span>
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3.5">
+                      <div className="text-xs text-slate-500 dark:text-slate-400">B站弹幕通道</div>
+                      <div className="text-sm font-semibold mt-1.5 truncate">
+                        {state.liveBridge.connected
+                          ? `已连接 · ${state.liveBridge.bilibiliRoomId}`
+                          : '未连接（点击弹幕页接入）'}
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3.5">
+                      <div className="text-xs text-slate-500 dark:text-slate-400">账号登录态</div>
+                      <div className="text-sm font-semibold mt-1.5 truncate">
+                        {state.accounts.bilibili.loggedIn ? 'B站已登' : 'B站游客'} ·{' '}
+                        {state.accounts.netease.loggedIn ? '网易云已登' : '网易云免登'}
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3.5">
+                      <div className="text-xs text-slate-500 dark:text-slate-400">同步在线终端</div>
+                      <div className="text-xl font-semibold font-mono tabular-nums mt-1">
+                        {state.devices.length}
+                        <span className="text-xs font-normal text-slate-400 ml-1">台设备</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Two-Column Split: Queue Table + Live Danmaku & Quick Input */}
+                  <div className="grid grid-cols-1 xl:grid-cols-3 gap-6 items-start">
+                    {/* Left 2 Columns: Queue + Idle Fallback */}
+                    <div className="xl:col-span-2 space-y-6">
+                      <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+                        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                          <div>
+                            <h3 className="text-sm font-semibold">实时待播队列</h3>
+                            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                              弹幕点歌、观众网页点歌与副屏插队均在此实时汇聚
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setActiveTab('search')}
+                              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 hover:opacity-90 whitespace-nowrap"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              搜索添歌
+                            </button>
+                            {state.queue.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void sync
+                                    .queueAction('clear')
+                                    .then(() => notify('已清空待播队列'))
+                                    .catch((e) => notify(e.message))
+                                }
+                                className="px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                              >
+                                清空队列
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {state.queue.length === 0 ? (
+                          <div className="py-12 px-6 text-center space-y-3">
+                            <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
+                              待播队列当前为空
+                            </p>
+                            <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+                              可前往「聚合点歌库」检索网易云音乐或 B站视频，或在右侧测试台发送「点歌 歌名 / BV号」体验弹幕点歌。
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => setActiveTab('search')}
+                              className="px-4 py-2 text-xs font-medium rounded-lg bg-rose-600 text-white hover:bg-rose-700 transition-colors"
+                            >
+                              前往聚合搜索点歌
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                            {state.queue.map((item, idx) => (
+                              <div
+                                key={item.id}
+                                className="px-5 py-3 flex items-center justify-between gap-3 hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors"
+                              >
+                                <div className="flex items-center gap-3 min-w-0">
+                                  <span className="text-xs font-mono tabular-nums text-slate-400 w-5 shrink-0">
+                                    {String(idx + 1).padStart(2, '0')}
+                                  </span>
+                                  <CoverArt
+                                    src={item.coverUrl}
+                                    alt={item.title}
+                                    source={item.source}
+                                    className="w-10 h-10"
+                                  />
+                                  <div className="min-w-0">
+                                    <p className="text-sm font-medium truncate">
+                                      {item.pinned && (
+                                        <span className="text-rose-600 dark:text-rose-400 mr-1.5">
+                                          [置顶]
+                                        </span>
+                                      )}
+                                      {item.title}
+                                    </p>
+                                    <div className="flex flex-wrap items-center gap-x-2 text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                                      <span className="truncate max-w-[160px]">{item.artist}</span>
+                                      <span aria-hidden="true">·</span>
+                                      <span>{formatSourceLabel(item.source)}</span>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="font-mono tabular-nums">
+                                        {formatDuration(item.durationSec)}
+                                      </span>
+                                      <span aria-hidden="true">·</span>
+                                      <span>
+                                        点歌：{item.requesterName}
+                                        {formatGuardLabel(item.guardLevel)
+                                          ? ` (${formatGuardLabel(item.guardLevel)})`
+                                          : ''}
+                                      </span>
+                                    </div>
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void sync
+                                        .queueAction('playNow', item.id)
+                                        .catch((e) => notify(e.message))
+                                    }
+                                    className="p-2 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700"
+                                    title="立即播放"
+                                  >
+                                    <Play className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void sync
+                                        .queueAction('pin', item.id)
+                                        .catch((e) => notify(e.message))
+                                    }
+                                    className="p-2 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700"
+                                    title="置顶插队"
+                                  >
+                                    <ArrowUpToLine className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={idx === 0}
+                                    onClick={() =>
+                                      void sync
+                                        .queueAction('moveUp', item.id)
+                                        .catch((e) => notify(e.message))
+                                    }
+                                    className="p-2 rounded-md text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-700 disabled:opacity-30"
+                                    title="上移"
+                                  >
+                                    <ArrowUp className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={idx === state.queue.length - 1}
+                                    onClick={() =>
+                                      void sync
+                                        .queueAction('moveDown', item.id)
+                                        .catch((e) => notify(e.message))
+                                    }
+                                    className="p-2 rounded-md text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-700 disabled:opacity-30"
+                                    title="下移"
+                                  >
+                                    <ArrowDown className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void sync
+                                        .queueAction('remove', item.id)
+                                        .catch((e) => notify(e.message))
+                                    }
+                                    className="p-2 rounded-md text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                                    title="移除"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </section>
+
+                      {/* Idle Fallback Playlist */}
+                      <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+                        <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                          <div>
+                            <h3 className="text-sm font-semibold">空闲歌单（队列为空时自动轮播）</h3>
+                          </div>
+                          <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={state.rules.idleAutoPlay}
+                              onChange={(e) =>
+                                void sync
+                                  .updateRules({ idleAutoPlay: e.target.checked })
+                                  .catch((err) => notify(err.message))
+                              }
+                              className="accent-rose-600"
+                            />
+                            启用空闲自动连播
+                          </label>
+                        </div>
+                        <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                          {state.idlePlaylist.map((track) => (
+                            <div
+                              key={track.id}
+                              className="px-5 py-2.5 flex items-center justify-between gap-3"
+                            >
+                              <div className="flex items-center gap-3 min-w-0">
+                                <CoverArt
+                                  src={track.coverUrl}
+                                  alt={track.title}
+                                  source={track.source}
+                                  className="w-9 h-9"
+                                />
+                                <div className="min-w-0">
+                                  <p className="text-sm font-medium truncate">{track.title}</p>
+                                  <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                                    {track.artist} · {formatSourceLabel(track.source)}
+                                  </p>
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void sync
+                                    .removeIdleTrack(track.id)
+                                    .then(() => notify('已从空闲歌单移除'))
+                                    .catch((e) => notify(e.message))
+                                }
+                                className="p-1.5 rounded-md text-slate-400 hover:text-rose-600 transition-colors"
+                                title="移除空闲曲目"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </section>
+                    </div>
+
+                    {/* Right Column: Live Danmaku Feed + Command Tester */}
+                    <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden flex flex-col">
+                      <div className="px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                          <MessageSquare className="w-4 h-4 text-slate-500" />
+                          <h3 className="text-sm font-semibold">弹幕指令流与实测台</h3>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('danmaku')}
+                          className="text-xs text-rose-600 dark:text-rose-400 hover:underline whitespace-nowrap"
+                        >
+                          连接直播间
+                        </button>
+                      </div>
+
+                      {/* Command Simulator (AwooMusicBot diagnostic strength) */}
+                      <form
+                        onSubmit={handleSendTestCommand}
+                        className="p-3.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 space-y-2.5"
+                      >
+                        <div className="grid grid-cols-2 gap-2">
+                          <input
+                            type="text"
+                            value={testUser}
+                            onChange={(e) => setTestUser(e.target.value)}
+                            placeholder="测试用户名"
+                            className="px-2.5 py-1.5 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                          />
+                          <select
+                            value={testGuard}
+                            onChange={(e) => setTestGuard(Number(e.target.value) as GuardLevel)}
+                            className="px-2.5 py-1.5 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                          >
+                            <option value={0}>普通观众</option>
+                            <option value={3}>大航海 · 舰长</option>
+                            <option value={2}>大航海 · 提督</option>
+                            <option value={1}>大航海 · 总督</option>
+                          </select>
+                        </div>
+                        <div className="flex gap-1.5">
+                          <input
+                            type="text"
+                            value={testCmd}
+                            onChange={(e) => setTestCmd(e.target.value)}
+                            placeholder="输入弹幕，如：点歌 晴天 / 点歌 B站 BV..."
+                            className="flex-1 px-2.5 py-1.5 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                          />
+                          <button
+                            type="submit"
+                            disabled={sendingTest}
+                            className="px-3 py-1.5 text-xs font-medium rounded-md bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 hover:opacity-90 flex items-center gap-1 whitespace-nowrap"
+                          >
+                            <Send className="w-3 h-3" />
+                            实测
+                          </button>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                          <button
+                            type="button"
+                            onClick={() => setTestCmd('点歌 网易云 晴天')}
+                            className="hover:text-slate-900 dark:hover:text-slate-200 underline underline-offset-2"
+                          >
+                            点歌 网易云 晴天
+                          </button>
+                          <span>·</span>
+                          <button
+                            type="button"
+                            onClick={() => setTestCmd('点歌 B站 兰亭序')}
+                            className="hover:text-slate-900 dark:hover:text-slate-200 underline underline-offset-2"
+                          >
+                            点歌 B站 兰亭序
+                          </button>
+                          <span>·</span>
+                          <button
+                            type="button"
+                            onClick={() => void handleSendTestGift()}
+                            className="flex items-center gap-0.5 text-rose-600 dark:text-rose-400 hover:underline"
+                          >
+                            <Gift className="w-3 h-3" />
+                            测礼物插队
+                          </button>
+                        </div>
+                      </form>
+
+                      {/* Real-time Log List */}
+                      <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-[420px] overflow-y-auto">
+                        {state.danmakuLog.map((evt) => (
+                          <div key={evt.id} className="px-4 py-2.5 text-xs space-y-1">
+                            <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
+                              <span className="font-medium text-slate-700 dark:text-slate-300 truncate">
+                                {evt.username}
+                                {formatGuardLabel(evt.guardLevel)
+                                  ? ` · ${formatGuardLabel(evt.guardLevel)}`
+                                  : ''}
+                              </span>
+                              <span className="font-mono tabular-nums shrink-0">
+                                {formatTimeClock(evt.timestamp)}
+                              </span>
+                            </div>
+                            <p className="text-slate-800 dark:text-slate-200 break-words">{evt.content}</p>
+                            {evt.resultNote && (
+                              <p
+                                className={`text-[11px] ${
+                                  evt.accepted
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-amber-600 dark:text-amber-400'
+                                }`}
+                              >
+                                {evt.resultNote}
+                              </p>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+                  </div>
+                </div>
+              )}
+
+              {/* ========================================== */}
+              {/* TAB 2: MULTI-SOURCE SEARCH                 */}
+              {/* ========================================== */}
+              {activeTab === 'search' && (
+                <div className="space-y-6">
+                  <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
+                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                      <div>
+                        <h2 className="text-base font-semibold">多音源聚合检索与链接解析</h2>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                          整合网易云全曲库、B站视频（支持直接粘贴 BV/av 号）、B站音频（au号）及外部音视频直链
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800 shrink-0">
+                        {(
+                          [
+                            ['auto', '智能聚合'],
+                            ['netease', '网易云音乐'],
+                            ['bilibili_video', 'B站视频 / BV'],
+                            ['bilibili_audio', 'B站音频'],
+                          ] as const
+                        ).map(([key, label]) => (
+                          <button
+                            key={key}
+                            type="button"
+                            onClick={() => setSearchSource(key)}
+                            className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                              searchSource === key
+                                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <form onSubmit={handleSearch} className="flex gap-2.5">
+                      <div className="relative flex-1">
+                        <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          value={searchQuery}
+                          onChange={(e) => setSearchQuery(e.target.value)}
+                          placeholder="输入歌名、歌手、BV1...、au12345、网易云歌曲链接或 MP3/MP4 直链"
+                          className="w-full pl-10 pr-4 py-2.5 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 focus:outline-none focus:ring-2 focus:ring-rose-500/30"
+                        />
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={searching}
+                        className="px-5 py-2.5 text-sm font-medium rounded-lg bg-rose-600 text-white hover:bg-rose-700 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+                      >
+                        {searching ? '检索中...' : '搜索音源'}
+                      </button>
+                    </form>
+
+                    {/* Quick Example Queries */}
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
+                      <span>快捷试搜：</span>
+                      {['稻香', '打上花火', '夜曲', 'Lemon 米津玄师', 'BV1GJ411x7h7'].map((sample) => (
+                        <button
+                          key={sample}
+                          type="button"
+                          onClick={() => {
+                            setSearchQuery(sample);
+                            void handleSearch(undefined, sample);
+                          }}
+                          className="hover:text-rose-600 dark:hover:text-rose-400 underline underline-offset-2"
+                        >
+                          {sample}
+                        </button>
+                      ))}
+                    </div>
+                  </section>
+
+                  <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+                    <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                      <h3 className="text-sm font-semibold">检索结果</h3>
+                      <span className="text-xs font-mono tabular-nums text-slate-500">
+                        共 {searchResults.length} 条
+                      </span>
+                    </div>
+
+                    {searchResults.length === 0 ? (
+                      <div className="py-16 text-center text-sm text-slate-500 dark:text-slate-400">
+                        {searching ? '正在向网易云与 B站检索实时音源...' : '输入关键词或粘贴 BV 号 / 链接开始点歌'}
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                        {searchResults.map((item) => (
+                          <div
+                            key={`${item.source}-${item.sourceId}`}
+                            className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors"
+                          >
+                            <div className="flex items-center gap-3.5 min-w-0">
+                              <CoverArt
+                                src={item.coverUrl}
+                                alt={item.title}
+                                source={item.source}
+                                className="w-12 h-12"
+                              />
+                              <div className="min-w-0">
+                                <p className="text-sm font-medium truncate">{item.title}</p>
+                                <div className="flex flex-wrap items-center gap-x-2 text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                                  <span className="truncate max-w-[180px]">{item.artist}</span>
+                                  <span aria-hidden="true">·</span>
+                                  <span>{formatSourceLabel(item.source)}</span>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="font-mono tabular-nums">
+                                    {formatDuration(item.durationSec)}
+                                  </span>
+                                  {item.bvid && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="font-mono">{item.bvid}</span>
+                                    </>
+                                  )}
+                                  {item.playCount ? (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span>{formatPlayCount(item.playCount)}</span>
+                                    </>
+                                  ) : null}
+                                  {item.isVip && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="text-amber-600 dark:text-amber-400">
+                                        VIP曲目（播放时自动匹配B站替补源）
+                                      </span>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void sync
+                                    .addIdleTrack(item)
+                                    .then(() => notify(`已将《${item.title}》加入空闲歌单`))
+                                    .catch((e) => notify(e.message))
+                                }
+                                className="px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                              >
+                                加入空闲单
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleEnqueue(item, true)}
+                                className="px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                              >
+                                置顶插队
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleEnqueue(item, false)}
+                                className="px-3.5 py-1.5 text-xs font-medium rounded-lg bg-rose-600 text-white hover:bg-rose-700 transition-colors whitespace-nowrap"
+                              >
+                                加入队列
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                </div>
+              )}
+
+              {/* ========================================== */}
+              {/* TAB 3: LIVE DANMAKU BRIDGE & RULE ENGINE   */}
+              {/* ========================================== */}
+              {activeTab === 'danmaku' && (
+                <div className="space-y-6">
+                  {/* Bilibili Live Room Connector */}
+                  <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div>
+                        <h2 className="text-base font-semibold">B站直播间实时弹幕接入</h2>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                          游客直连模式只需填写房间号即可监听点歌弹幕；在「账号与音源」登录 B站后可显示完整用户名
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2 text-xs font-medium">
+                        <Radio
+                          className={`w-4 h-4 ${
+                            state.liveBridge.connected ? 'text-emerald-600' : 'text-slate-400'
+                          }`}
+                        />
+                        <span>
+                          {state.liveBridge.connected
+                            ? `已连接 · ${state.liveBridge.roomTitle || state.liveBridge.bilibiliRoomId}`
+                            : state.liveBridge.statusMessage || '当前未连接直播间'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <form onSubmit={handleConnectLive} className="flex flex-wrap gap-2.5">
+                      <input
+                        type="text"
+                        value={biliRoomInput || state.liveBridge.bilibiliRoomId}
+                        onChange={(e) => setBiliRoomInput(e.target.value)}
+                        placeholder="输入 B站直播间房间号（支持短号，例如 22637261）"
+                        className="flex-1 min-w-[240px] px-3.5 py-2 text-sm font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+                      />
+                      <button
+                        type="submit"
+                        disabled={connectingLive}
+                        className="px-5 py-2 text-xs font-medium rounded-lg bg-rose-600 text-white hover:bg-rose-700 disabled:opacity-50 whitespace-nowrap"
+                      >
+                        {connectingLive ? '连接中...' : state.liveBridge.connected ? '重新连接' : '连接直播间弹幕'}
+                      </button>
+                      {state.liveBridge.connected && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void sync
+                              .disconnectBilibiliLive()
+                              .then(() => notify('已断开直播间弹幕连接'))
+                              .catch((e) => notify(e.message))
+                          }
+                          className="flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                        >
+                          <Unplug className="w-3.5 h-3.5" />
+                          断开连接
+                        </button>
+                      )}
+                    </form>
+                  </section>
+
+                  {/* Rule Engine Configuration */}
+                  <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-6">
+                    <div>
+                      <h3 className="text-base font-semibold">弹幕指令与防刷规则引擎</h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                        融合 AwooMusicBot 的大航海/礼物特权与 BiliAudioBot 的 VIP 自动替补策略，修改后立即同步至所有端
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                      <div>
+                        <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                          点歌指令前缀
+                        </label>
+                        <input
+                          type="text"
+                          value={state.rules.commandPrefix}
+                          onChange={(e) => void sync.updateRules({ commandPrefix: e.target.value })}
+                          className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                          切歌指令
+                        </label>
+                        <input
+                          type="text"
+                          value={state.rules.skipCommand}
+                          onChange={(e) => void sync.updateRules({ skipCommand: e.target.value })}
+                          className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                          撤回指令
+                        </label>
+                        <input
+                          type="text"
+                          value={state.rules.withdrawCommand}
+                          onChange={(e) => void sync.updateRules({ withdrawCommand: e.target.value })}
+                          className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                          默认优先音源
+                        </label>
+                        <select
+                          value={state.rules.defaultSource}
+                          onChange={(e) =>
+                            void sync.updateRules({
+                              defaultSource: e.target.value as typeof state.rules.defaultSource,
+                            })
+                          }
+                          className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+                        >
+                          <option value="auto">智能聚合（网易云 + B站）</option>
+                          <option value="netease">优先网易云音乐</option>
+                          <option value="bilibili_video">优先 B站视频/音源</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-2 border-t border-slate-100 dark:border-slate-800">
+                      <div>
+                        <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                          普通观众待播上限（首）
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={20}
+                          value={state.rules.maxPerUser}
+                          onChange={(e) =>
+                            void sync.updateRules({ maxPerUser: Math.max(1, Number(e.target.value) || 1) })
+                          }
+                          className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                          舰长/提督/总督上限（首）
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={30}
+                          value={state.rules.guardMaxPerUser}
+                          onChange={(e) =>
+                            void sync.updateRules({
+                              guardMaxPerUser: Math.max(1, Number(e.target.value) || 1),
+                            })
+                          }
+                          className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                          点歌冷却时间（秒）
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={600}
+                          value={state.rules.userCooldownSec}
+                          onChange={(e) =>
+                            void sync.updateRules({
+                              userCooldownSec: Math.max(0, Number(e.target.value) || 0),
+                            })
+                          }
+                          className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                          礼物自动置顶门槛（元）
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={1000}
+                          value={state.rules.giftPinThresholdCoin}
+                          onChange={(e) =>
+                            void sync.updateRules({
+                              giftPinThresholdCoin: Math.max(0, Number(e.target.value) || 0),
+                            })
+                          }
+                          className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800 text-sm">
+                      {(
+                        [
+                          {
+                            key: 'autoVipFallback' as const,
+                            label: '网易云 VIP 曲目自动切换 B站匹配音源（BiliAudioBot 核心特性）',
+                          },
+                          {
+                            key: 'guardPriority' as const,
+                            label: '大航海（舰长 / 提督 / 总督）点歌免冷却并自动插队置顶',
+                          },
+                          {
+                            key: 'allowAudienceWebRequest' as const,
+                            label: '开放观众网页自助点歌页（关闭后仅限直播弹幕点歌）',
+                          },
+                          {
+                            key: 'allowRequesterSkip' as const,
+                            label: '允许当前歌曲的点歌人发送「切歌」跳过自己点的曲目',
+                          },
+                        ]
+                      ).map((opt) => (
+                        <label
+                          key={opt.key}
+                          className="flex items-center gap-2.5 p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 cursor-pointer text-xs"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={state.rules[opt.key]}
+                            onChange={(e) =>
+                              void sync
+                                .updateRules({ [opt.key]: e.target.checked })
+                                .catch((err) => notify(err.message))
+                            }
+                            className="accent-rose-600 shrink-0"
+                          />
+                          <span>{opt.label}</span>
+                        </label>
+                      ))}
+                    </div>
+
+                    {/* Keyword Blacklist */}
+                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+                      <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
+                        曲目关键词黑名单（命中则自动拒绝点歌）
+                      </label>
+                      <div className="flex gap-2 max-w-md">
+                        <input
+                          type="text"
+                          value={blacklistDraft}
+                          onChange={(e) => setBlacklistDraft(e.target.value)}
+                          placeholder="输入需要屏蔽的歌名或关键词"
+                          className="flex-1 px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const word = blacklistDraft.trim();
+                            if (!word) return;
+                            const next = Array.from(new Set([...state.rules.blacklistKeywords, word]));
+                            void sync.updateRules({ blacklistKeywords: next });
+                            setBlacklistDraft('');
+                          }}
+                          className="px-3.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                        >
+                          添加屏蔽词
+                        </button>
+                      </div>
+                      <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-xs text-slate-600 dark:text-slate-300">
+                        {state.rules.blacklistKeywords.map((kw) => (
+                          <span key={kw} className="inline-flex items-center gap-1.5">
+                            <span>{kw}</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void sync.updateRules({
+                                  blacklistKeywords: state.rules.blacklistKeywords.filter((w) => w !== kw),
+                                })
+                              }
+                              className="text-slate-400 hover:text-rose-600"
+                              aria-label={`移除 ${kw}`}
+                            >
+                              ×
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  </section>
+                </div>
+              )}
+
+              {/* ========================================== */}
+              {/* TAB 4: OBS TRANSPARENT OVERLAY STUDIO      */}
+              {/* ========================================== */}
+              {activeTab === 'overlay' && (
+                <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">
+                  <section className="lg:col-span-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden flex flex-col">
+                    <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+                      <div>
+                        <h2 className="text-sm font-semibold">OBS 透明组件实时预览</h2>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                          棋盘格区域在 OBS Studio / B站直播姬浏览器源中将呈现完全透明
+                        </p>
+                      </div>
+                      <a
+                        href={buildModeUrl('overlay', state.roomCode, state.overlay.skin)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        新标签预览
+                      </a>
+                    </div>
+
+                    <div className="flex-1 min-h-[380px] p-8 obs-checkerboard flex items-center justify-center bg-slate-200/50 dark:bg-slate-950">
+                      <ObsOverlayRenderer roomState={state} previewMode />
+                    </div>
+                  </section>
+
+                  <section className="lg:col-span-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-5">
+                    <div>
+                      <h3 className="text-sm font-semibold">OBS 样式与浏览器源地址</h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                        更换皮肤无需重新修改 OBS 浏览器源地址，实时同步生效
+                      </p>
+                    </div>
+
+                    {/* Skin Selector */}
+                    <div className="space-y-2">
+                      <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
+                        选择官方组件皮肤
+                      </label>
+                      <div className="grid grid-cols-2 gap-2">
+                        {(
+                          [
+                            ['glass', '默认玻璃卡片'],
+                            ['minimal', '极简游戏底栏'],
+                            ['vinyl', '黑胶电台唱片'],
+                            ['video', 'MV 视听窗'],
+                          ] as Array<[OverlaySkin, string]>
+                        ).map(([skinKey, label]) => (
+                          <button
+                            key={skinKey}
+                            type="button"
+                            onClick={() => void sync.updateOverlay({ skin: skinKey })}
+                            className={`px-3 py-2 text-xs font-medium rounded-lg border text-left transition-colors ${
+                              state.overlay.skin === skinKey
+                                ? 'border-rose-600 bg-rose-50/70 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300'
+                                : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Display Toggles */}
+                    <div className="space-y-2 text-xs">
+                      <label className="flex items-center justify-between py-1.5 cursor-pointer">
+                        <span>显示专辑 / 视频封面</span>
+                        <input
+                          type="checkbox"
+                          checked={state.overlay.showCover}
+                          onChange={(e) => void sync.updateOverlay({ showCover: e.target.checked })}
+                          className="accent-rose-600"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between py-1.5 cursor-pointer">
+                        <span>显示点歌观众昵称</span>
+                        <input
+                          type="checkbox"
+                          checked={state.overlay.showRequester}
+                          onChange={(e) => void sync.updateOverlay({ showRequester: e.target.checked })}
+                          className="accent-rose-600"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between py-1.5 cursor-pointer">
+                        <span>显示待播队列预览</span>
+                        <input
+                          type="checkbox"
+                          checked={state.overlay.showUpcoming}
+                          onChange={(e) => void sync.updateOverlay({ showUpcoming: e.target.checked })}
+                          className="accent-rose-600"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between py-1.5 cursor-pointer">
+                        <span>在 MV 视听窗中同步播放视频画面</span>
+                        <input
+                          type="checkbox"
+                          checked={state.overlay.showVideoInOverlay}
+                          onChange={(e) =>
+                            void sync.updateOverlay({ showVideoInOverlay: e.target.checked })
+                          }
+                          className="accent-rose-600"
+                        />
+                      </label>
+                    </div>
+
+                    {/* Accent Color */}
+                    <div className="space-y-2">
+                      <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
+                        进度条主题色
+                      </label>
+                      <div className="flex items-center gap-2">
+                        {['#e11d48', '#0284c7', '#10b981', '#f59e0b', '#6366f1'].map((hex) => (
+                          <button
+                            key={hex}
+                            type="button"
+                            onClick={() => void sync.updateOverlay({ accentColor: hex })}
+                            className={`w-7 h-7 rounded-md border-2 transition-transform ${
+                              state.overlay.accentColor === hex
+                                ? 'border-slate-900 dark:border-white scale-110'
+                                : 'border-transparent'
+                            }`}
+                            style={{ backgroundColor: hex }}
+                            aria-label={`选择主题色 ${hex}`}
+                          />
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Copy OBS Browser Source URL */}
+                    <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2">
+                      <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
+                        OBS 浏览器源 URL（建议尺寸 480 × 320）
+                      </label>
+                      <input
+                        type="text"
+                        readOnly
+                        value={buildModeUrl('overlay', state.roomCode, state.overlay.skin)}
+                        className="w-full px-3 py-2 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyObsUrl()}
+                        className="w-full flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-medium rounded-lg bg-rose-600 text-white hover:bg-rose-700 transition-colors"
+                      >
+                        {copiedObs ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                        {copiedObs ? '已复制 OBS 地址' : '复制 OBS 浏览器源地址'}
+                      </button>
+                    </div>
+                  </section>
+                </div>
+              )}
+
+              {/* ========================================== */}
+              {/* TAB 5: ACCOUNTS & SOURCES                  */}
+              {/* ========================================== */}
+              {activeTab === 'accounts' && (
+                <AccountsPanel
+                  roomState={state}
+                  onGenerateBiliQr={sync.generateBiliQr}
+                  onPollBiliQr={sync.pollBiliQr}
+                  onLoginBiliCookie={sync.loginBiliCookie}
+                  onLogoutBili={sync.logoutBili}
+                  onLoginNetEaseCookie={sync.loginNetEaseCookie}
+                  onLogoutNetEase={sync.logoutNetEase}
+                  onNotify={notify}
+                />
+              )}
+
+              {/* ========================================== */}
+              {/* TAB 6: MULTI-DEVICE PORTABILITY            */}
+              {/* ========================================== */}
+              {activeTab === 'portability' && (
+                <PortabilityPanel
+                  roomState={state}
+                  onSetPasscode={sync.setPasscode}
+                  onExportConfig={sync.exportConfig}
+                  onImportConfig={sync.importConfig}
+                  onSwitchRoom={onSwitchRoom}
+                  onNotify={notify}
+                />
+              )}
+            </>
+          )}
+        </main>
+      </div>
+    </div>
+  );
+}

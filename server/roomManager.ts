@@ -1,0 +1,1108 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import type WebSocket from 'ws';
+import type {
+  AccountProfile,
+  ClientRole,
+  ConnectedDevice,
+  DanmakuEventItem,
+  GuardLevel,
+  MediaTrack,
+  OverlayConfig,
+  PortableRoomConfig,
+  RequestRuleConfig,
+  RoomState,
+  SearchResultItem,
+} from '../src/types.ts';
+import { BilibiliLiveBridge } from './bilibiliLive.ts';
+import { parseDirectInputOrSearch, resolveTrackPlayback } from './mediaProviders.ts';
+
+const DATA_DIR = path.resolve(process.cwd(), 'data');
+const STORE_PATH = path.resolve(DATA_DIR, 'rooms.json');
+
+interface RoomSecrets {
+  hostPasscodeHash?: string; // scrypt salt:hash
+  hostTokens: Set<string>;
+  bilibiliCookie?: string;
+  neteaseCookie?: string;
+}
+
+interface ActiveRoom {
+  state: RoomState;
+  secrets: RoomSecrets;
+  clients: Map<string, { ws: WebSocket; device: ConnectedDevice }>;
+  userCooldowns: Map<string, number>;
+  liveBridge: BilibiliLiveBridge;
+}
+
+interface PersistedRoomSnapshot {
+  roomCode: string;
+  roomName: string;
+  hostPasscodeHash?: string;
+  rules: RequestRuleConfig;
+  overlay: OverlayConfig;
+  idlePlaylist: MediaTrack[];
+  bilibiliRoomId: string;
+  queue: MediaTrack[];
+}
+
+function defaultIdlePlaylist(): MediaTrack[] {
+  const now = Date.now();
+  return [
+    {
+      id: 'idle-1',
+      sourceId: 'BV1GJ411x7h7',
+      bvid: 'BV1GJ411x7h7',
+      source: 'bilibili_video',
+      mediaKind: 'video',
+      title: 'Midnight Highway · 都市电台空闲歌单',
+      artist: 'SyncBeat 空闲背景源',
+      coverUrl: '/src/assets/images/cover_midnight_citypop_1796296569022.jpg',
+      durationSec: 212,
+      requesterName: '空闲歌单',
+      addedAt: now,
+      isIdleTrack: true,
+      embedUrl:
+        'https://player.bilibili.com/player.html?bvid=BV1GJ411x7h7&autoplay=1&high_quality=1&danmaku=0',
+    },
+    {
+      id: 'idle-2',
+      sourceId: '186016',
+      source: 'netease',
+      mediaKind: 'audio',
+      title: '晴天 · 雨夜原声精选',
+      artist: '网易云空闲背景源',
+      coverUrl: '/src/assets/images/cover_acoustic_rain_1796296568133.jpg',
+      durationSec: 269,
+      requesterName: '空闲歌单',
+      addedAt: now + 1,
+      isIdleTrack: true,
+    },
+    {
+      id: 'idle-3',
+      sourceId: '26305527',
+      source: 'netease',
+      mediaKind: 'audio',
+      title: 'Analog Console · 直播间待机氛围',
+      artist: 'SyncBeat Studio',
+      coverUrl: '/src/assets/images/cover_synth_studio_1796296569219.jpg',
+      durationSec: 235,
+      requesterName: '空闲歌单',
+      addedAt: now + 2,
+      isIdleTrack: true,
+    },
+  ];
+}
+
+export function createDefaultRules(): RequestRuleConfig {
+  return {
+    commandPrefix: '点歌',
+    skipCommand: '切歌',
+    withdrawCommand: '撤回',
+    pinCommand: '置顶',
+    defaultSource: 'auto',
+    autoVipFallback: true,
+    allowAudienceWebRequest: true,
+    allowVideoRequests: true,
+    maxQueueSize: 40,
+    maxPerUser: 3,
+    userCooldownSec: 15,
+    maxDurationSec: 600,
+    guardPriority: true,
+    guardMaxPerUser: 6,
+    giftPinThresholdCoin: 5,
+    blacklistKeywords: ['广告', '违规测试'],
+    allowRequesterSkip: true,
+    idleAutoPlay: true,
+  };
+}
+
+export function createDefaultOverlay(): OverlayConfig {
+  return {
+    skin: 'glass',
+    showCover: true,
+    showRequester: true,
+    showUpcoming: true,
+    upcomingCount: 3,
+    accentColor: '#e11d48',
+    fontScale: 1,
+    showVideoInOverlay: false,
+  };
+}
+
+export function sanitizeRoomCode(raw: string): string {
+  const cleaned = raw.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+  if (cleaned.length >= 3 && cleaned.length <= 32) return cleaned;
+  return 'STUDIO-01';
+}
+
+function hashPasscode(passcode: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(passcode, salt, 32).toString('hex');
+  return `${salt}:${hash}`;
+}
+
+function verifyPasscode(passcode: string, storedHash: string): boolean {
+  const [salt, keyHex] = storedHash.split(':');
+  if (!salt || !keyHex) return false;
+  const derived = crypto.scryptSync(passcode, salt, 32);
+  const keyBuf = Buffer.from(keyHex, 'hex');
+  if (derived.length !== keyBuf.length) return false;
+  return crypto.timingSafeEqual(derived, keyBuf);
+}
+
+export class RoomManager {
+  private rooms = new Map<string, ActiveRoom>();
+  private persistTimer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor() {
+    this.loadPersistedRooms();
+  }
+
+  private loadPersistedRooms(): void {
+    try {
+      if (!fs.existsSync(STORE_PATH)) return;
+      const raw = fs.readFileSync(STORE_PATH, 'utf8');
+      const parsed = JSON.parse(raw) as Record<string, PersistedRoomSnapshot>;
+      for (const snap of Object.values(parsed)) {
+        if (!snap?.roomCode) continue;
+        const code = sanitizeRoomCode(snap.roomCode);
+        const room = this.createActiveRoom(code, snap.roomName || `直播间 ${code}`, snap);
+        this.rooms.set(code, room);
+      }
+    } catch {
+      // start fresh if store is empty or unreadable
+    }
+  }
+
+  private schedulePersist(): void {
+    if (this.persistTimer) return;
+    this.persistTimer = setTimeout(() => {
+      this.persistTimer = null;
+      this.savePersistedRooms();
+    }, 500);
+  }
+
+  private savePersistedRooms(): void {
+    try {
+      if (!fs.existsSync(DATA_DIR)) {
+        fs.mkdirSync(DATA_DIR, { recursive: true });
+      }
+      if (!STORE_PATH.startsWith(DATA_DIR + path.sep)) return;
+      const out: Record<string, PersistedRoomSnapshot> = {};
+      for (const [code, room] of this.rooms.entries()) {
+        out[code] = {
+          roomCode: code,
+          roomName: room.state.roomName,
+          hostPasscodeHash: room.secrets.hostPasscodeHash,
+          rules: room.state.rules,
+          overlay: room.state.overlay,
+          idlePlaylist: room.state.idlePlaylist,
+          bilibiliRoomId: room.state.liveBridge.bilibiliRoomId,
+          queue: room.state.queue,
+        };
+      }
+      fs.writeFileSync(STORE_PATH, JSON.stringify(out, null, 2), 'utf8');
+    } catch {
+      // non-fatal on ephemeral container
+    }
+  }
+
+  private createActiveRoom(
+    roomCode: string,
+    roomName: string,
+    snap?: PersistedRoomSnapshot,
+  ): ActiveRoom {
+    const emptyAccount: AccountProfile = { loggedIn: false };
+    const idleList = snap?.idlePlaylist?.length ? snap.idlePlaylist : defaultIdlePlaylist();
+
+    const state: RoomState = {
+      roomCode,
+      roomName,
+      hasHostPasscode: Boolean(snap?.hostPasscodeHash),
+      playback: {
+        currentTrack: null,
+        isPlaying: false,
+        positionSec: 0,
+        updatedAt: Date.now(),
+        volume: 0.8,
+        muted: false,
+        preferVideoMode: false,
+      },
+      queue: snap?.queue || [],
+      history: [],
+      idlePlaylist: idleList,
+      rules: snap?.rules ? { ...createDefaultRules(), ...snap.rules } : createDefaultRules(),
+      overlay: snap?.overlay ? { ...createDefaultOverlay(), ...snap.overlay } : createDefaultOverlay(),
+      accounts: {
+        bilibili: { ...emptyAccount },
+        netease: { ...emptyAccount },
+      },
+      liveBridge: {
+        bilibiliRoomId: snap?.bilibiliRoomId || '',
+        connected: false,
+      },
+      danmakuLog: [
+        {
+          id: `sys-${Date.now()}`,
+          type: 'system',
+          username: '系统',
+          content: `房间 ${roomCode} 已就绪，支持网易云音乐、B站视频与音频多端同步点歌`,
+          timestamp: Date.now(),
+        },
+      ],
+      devices: [],
+    };
+
+    const room: ActiveRoom = {
+      state,
+      secrets: {
+        hostPasscodeHash: snap?.hostPasscodeHash,
+        hostTokens: new Set<string>(),
+      },
+      clients: new Map(),
+      userCooldowns: new Map(),
+      liveBridge: new BilibiliLiveBridge({
+        onStatus: (status) => {
+          room.state.liveBridge = status;
+          this.broadcastRoomState(room);
+        },
+        onDanmaku: (msg) => {
+          void this.handleIncomingDanmaku(room, msg.username, msg.content, msg.uid, msg.guardLevel);
+        },
+        onGift: (gift) => {
+          this.handleIncomingGift(room, gift.username, gift.uid, gift.giftName, gift.num, gift.totalCoinYuan);
+        },
+        onSystemLog: (text) => {
+          this.pushDanmakuEvent(room, {
+            id: `sys-${crypto.randomUUID()}`,
+            type: 'system',
+            username: '弹幕连接',
+            content: text,
+            timestamp: Date.now(),
+          });
+        },
+      }),
+    };
+
+    return room;
+  }
+
+  getOrCreateRoom(rawCode: string, roomName?: string): ActiveRoom {
+    const code = sanitizeRoomCode(rawCode);
+    const existing = this.rooms.get(code);
+    if (existing) return existing;
+    const room = this.createActiveRoom(code, roomName || `音律直播间 ${code}`);
+    this.rooms.set(code, room);
+    this.schedulePersist();
+    return room;
+  }
+
+  getRoomState(rawCode: string): RoomState {
+    const room = this.getOrCreateRoom(rawCode);
+    return room.state;
+  }
+
+  getRoomCookies(rawCode: string): { bilibili?: string; netease?: string } {
+    const room = this.getOrCreateRoom(rawCode);
+    return {
+      bilibili: room.secrets.bilibiliCookie,
+      netease: room.secrets.neteaseCookie,
+    };
+  }
+
+  isAuthorizedHost(rawCode: string, authHeader?: string): boolean {
+    const room = this.getOrCreateRoom(rawCode);
+    // If room has no host passcode configured yet, allow seamless console control
+    if (!room.secrets.hostPasscodeHash) return true;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) return false;
+    const token = authHeader.slice(7).trim();
+    return room.secrets.hostTokens.has(token);
+  }
+
+  setHostPasscode(rawCode: string, passcode: string): string {
+    const room = this.getOrCreateRoom(rawCode);
+    const cleaned = passcode.trim();
+    if (!cleaned) {
+      room.secrets.hostPasscodeHash = undefined;
+      room.state.hasHostPasscode = false;
+      room.secrets.hostTokens.clear();
+      this.schedulePersist();
+      this.broadcastRoomState(room);
+      return '';
+    }
+    room.secrets.hostPasscodeHash = hashPasscode(cleaned);
+    room.state.hasHostPasscode = true;
+    const token = crypto.randomBytes(24).toString('hex');
+    room.secrets.hostTokens.add(token);
+    this.schedulePersist();
+    this.broadcastRoomState(room);
+    return token;
+  }
+
+  verifyHostPasscode(rawCode: string, passcode: string): string | null {
+    const room = this.getOrCreateRoom(rawCode);
+    if (!room.secrets.hostPasscodeHash) {
+      const token = crypto.randomBytes(24).toString('hex');
+      room.secrets.hostTokens.add(token);
+      return token;
+    }
+    if (!verifyPasscode(passcode, room.secrets.hostPasscodeHash)) {
+      return null;
+    }
+    const token = crypto.randomBytes(24).toString('hex');
+    room.secrets.hostTokens.add(token);
+    return token;
+  }
+
+  registerClient(rawCode: string, ws: WebSocket, role: ClientRole, label?: string): string {
+    const room = this.getOrCreateRoom(rawCode);
+    const clientId = crypto.randomUUID();
+    const roleLabelMap: Record<ClientRole, string> = {
+      console: '主控台',
+      remote: '副屏遥控',
+      overlay: 'OBS组件',
+      request: '观众点歌',
+    };
+    const device: ConnectedDevice = {
+      clientId,
+      role,
+      label: label || roleLabelMap[role],
+      connectedAt: Date.now(),
+    };
+    room.clients.set(clientId, { ws, device });
+    room.state.devices = Array.from(room.clients.values()).map((c) => c.device);
+
+    // Send full initial state to this client
+    this.safeSend(ws, { type: 'room:state', payload: room.state });
+    // Notify others of updated device list
+    this.broadcast(room, { type: 'devices:update', payload: room.state.devices });
+    return clientId;
+  }
+
+  unregisterClient(rawCode: string, clientId: string): void {
+    const code = sanitizeRoomCode(rawCode);
+    const room = this.rooms.get(code);
+    if (!room) return;
+    room.clients.delete(clientId);
+    room.state.devices = Array.from(room.clients.values()).map((c) => c.device);
+    this.broadcast(room, { type: 'devices:update', payload: room.state.devices });
+  }
+
+  private safeSend(ws: WebSocket, msg: unknown): void {
+    if (ws.readyState === 1) {
+      try {
+        ws.send(JSON.stringify(msg));
+      } catch {
+        // ignore closed socket
+      }
+    }
+  }
+
+  private broadcast(room: ActiveRoom, msg: unknown): void {
+    const serialized = JSON.stringify(msg);
+    for (const { ws } of room.clients.values()) {
+      if (ws.readyState === 1) {
+        try {
+          ws.send(serialized);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  broadcastRoomState(room: ActiveRoom): void {
+    this.broadcast(room, { type: 'room:state', payload: room.state });
+  }
+
+  private pushDanmakuEvent(room: ActiveRoom, item: DanmakuEventItem): void {
+    room.state.danmakuLog = [item, ...room.state.danmakuLog].slice(0, 80);
+    this.broadcast(room, { type: 'danmaku:event', payload: item });
+  }
+
+  setBilibiliSession(rawCode: string, cookieString: string, profile: AccountProfile): RoomState {
+    const room = this.getOrCreateRoom(rawCode);
+    room.secrets.bilibiliCookie = cookieString;
+    room.state.accounts.bilibili = profile;
+    this.pushDanmakuEvent(room, {
+      id: `acc-${crypto.randomUUID()}`,
+      type: 'system',
+      username: '账号中心',
+      content: `B站账号已登录：${profile.nickname}（${profile.vipLabel || '已验证'}）`,
+      timestamp: Date.now(),
+    });
+    this.broadcastRoomState(room);
+    return room.state;
+  }
+
+  clearBilibiliSession(rawCode: string): RoomState {
+    const room = this.getOrCreateRoom(rawCode);
+    room.secrets.bilibiliCookie = undefined;
+    room.state.accounts.bilibili = { loggedIn: false };
+    this.broadcastRoomState(room);
+    return room.state;
+  }
+
+  setNetEaseSession(rawCode: string, cookieString: string, profile: AccountProfile): RoomState {
+    const room = this.getOrCreateRoom(rawCode);
+    room.secrets.neteaseCookie = cookieString;
+    room.state.accounts.netease = profile;
+    this.pushDanmakuEvent(room, {
+      id: `acc-${crypto.randomUUID()}`,
+      type: 'system',
+      username: '账号中心',
+      content: `网易云账号已绑定：${profile.nickname}（${profile.vipLabel || '已验证'}）`,
+      timestamp: Date.now(),
+    });
+    this.broadcastRoomState(room);
+    return room.state;
+  }
+
+  clearNetEaseSession(rawCode: string): RoomState {
+    const room = this.getOrCreateRoom(rawCode);
+    room.secrets.neteaseCookie = undefined;
+    room.state.accounts.netease = { loggedIn: false };
+    this.broadcastRoomState(room);
+    return room.state;
+  }
+
+  async connectBilibiliLive(rawCode: string, bilibiliRoomId: string): Promise<RoomState> {
+    const room = this.getOrCreateRoom(rawCode);
+    const status = await room.liveBridge.connect(
+      bilibiliRoomId,
+      room.secrets.bilibiliCookie,
+      room.state.accounts.bilibili.uid,
+    );
+    room.state.liveBridge = status;
+    this.schedulePersist();
+    this.broadcastRoomState(room);
+    return room.state;
+  }
+
+  disconnectBilibiliLive(rawCode: string): RoomState {
+    const room = this.getOrCreateRoom(rawCode);
+    room.liveBridge.disconnect();
+    this.broadcastRoomState(room);
+    return room.state;
+  }
+
+  async enqueueTrack(
+    rawCode: string,
+    item: SearchResultItem,
+    requester: {
+      name: string;
+      uid?: string;
+      guardLevel?: GuardLevel;
+      bypassRules?: boolean;
+      pin?: boolean;
+    },
+  ): Promise<{ ok: boolean; message: string; track?: MediaTrack }> {
+    const room = this.getOrCreateRoom(rawCode);
+    const rules = room.state.rules;
+    const isGuard = (requester.guardLevel || 0) > 0;
+
+    if (!requester.bypassRules) {
+      // Queue capacity check
+      if (room.state.queue.length >= rules.maxQueueSize) {
+        return { ok: false, message: `待播队列已满（上限 ${rules.maxQueueSize} 首）` };
+      }
+
+      // Video allowed check
+      if (!rules.allowVideoRequests && item.mediaKind === 'video' && item.source === 'bilibili_video') {
+        // Still allow audio extraction from Bilibili video, only block pure video flag
+      }
+
+      // Blacklist check
+      const haystack = `${item.title} ${item.artist}`.toLowerCase();
+      const matchedBad = rules.blacklistKeywords.find(
+        (kw) => kw.trim() && haystack.includes(kw.trim().toLowerCase()),
+      );
+      if (matchedBad) {
+        return { ok: false, message: `歌曲命中屏蔽词「${matchedBad}」，无法加入队列` };
+      }
+
+      // Duration check
+      if (rules.maxDurationSec > 0 && item.durationSec > rules.maxDurationSec) {
+        return {
+          ok: false,
+          message: `歌曲时长超出限制（上限 ${Math.round(rules.maxDurationSec / 60)} 分钟）`,
+        };
+      }
+
+      // Duplicate check
+      const duplicate =
+        room.state.playback.currentTrack?.sourceId === item.sourceId ||
+        room.state.queue.some((t) => t.sourceId === item.sourceId && t.source === item.source);
+      if (duplicate) {
+        return { ok: false, message: `《${item.title}》已在播放或队列中` };
+      }
+
+      // Per-user limit check
+      const userKey = requester.uid || requester.name;
+      const userLimit = isGuard && rules.guardPriority ? rules.guardMaxPerUser : rules.maxPerUser;
+      const existingCount = room.state.queue.filter(
+        (t) => (t.requesterUid || t.requesterName) === userKey,
+      ).length;
+      if (existingCount >= userLimit) {
+        return { ok: false, message: `${requester.name} 待播歌曲已达上限（${userLimit} 首）` };
+      }
+
+      // Cooldown check (skip cooldown for guards if guardPriority)
+      if (!isGuard || !rules.guardPriority) {
+        const lastAt = room.userCooldowns.get(userKey) || 0;
+        const elapsed = (Date.now() - lastAt) / 1000;
+        if (elapsed < rules.userCooldownSec) {
+          const wait = Math.ceil(rules.userCooldownSec - elapsed);
+          return { ok: false, message: `点歌冷却中，请 ${wait} 秒后再试` };
+        }
+        room.userCooldowns.set(userKey, Date.now());
+      }
+    }
+
+    const track: MediaTrack = {
+      id: crypto.randomUUID(),
+      sourceId: item.sourceId,
+      bvid: item.bvid,
+      cid: item.cid,
+      source: item.source,
+      mediaKind: item.mediaKind,
+      title: item.title,
+      artist: item.artist,
+      album: item.album,
+      coverUrl: item.coverUrl,
+      durationSec: item.durationSec,
+      requesterName: requester.name || '主播',
+      requesterUid: requester.uid,
+      guardLevel: requester.guardLevel || 0,
+      pinned: Boolean(requester.pin || (isGuard && rules.guardPriority)),
+      addedAt: Date.now(),
+      directUrl: item.directUrl,
+      embedUrl: item.embedUrl,
+    };
+
+    if (track.pinned) {
+      // Insert after existing pinned tracks
+      let insertIdx = 0;
+      while (insertIdx < room.state.queue.length && room.state.queue[insertIdx].pinned) {
+        insertIdx++;
+      }
+      room.state.queue.splice(insertIdx, 0, track);
+    } else {
+      room.state.queue.push(track);
+    }
+
+    this.schedulePersist();
+
+    // Auto-start if nothing is playing or an idle track is playing
+    if (!room.state.playback.currentTrack || room.state.playback.currentTrack.isIdleTrack) {
+      await this.playNext(rawCode);
+    } else {
+      this.broadcast(room, { type: 'queue:update', payload: room.state.queue });
+    }
+
+    return {
+      ok: true,
+      message: track.pinned
+        ? `已置顶加入队列：《${track.title}》`
+        : `已加入点歌队列：《${track.title}》`,
+      track,
+    };
+  }
+
+  async playNext(rawCode: string): Promise<RoomState> {
+    const room = this.getOrCreateRoom(rawCode);
+
+    if (room.state.playback.currentTrack && !room.state.playback.currentTrack.isIdleTrack) {
+      room.state.history = [room.state.playback.currentTrack, ...room.state.history].slice(0, 40);
+    }
+
+    let nextTrack = room.state.queue.shift() || null;
+
+    if (!nextTrack && room.state.rules.idleAutoPlay && room.state.idlePlaylist.length > 0) {
+      // Rotate idle playlist
+      const nextIdle = room.state.idlePlaylist.shift()!;
+      room.state.idlePlaylist.push(nextIdle);
+      nextTrack = { ...nextIdle, id: `idle-${Date.now()}`, isIdleTrack: true };
+    }
+
+    if (!nextTrack) {
+      room.state.playback = {
+        ...room.state.playback,
+        currentTrack: null,
+        isPlaying: false,
+        positionSec: 0,
+        updatedAt: Date.now(),
+        resolvedStreamUrl: undefined,
+        resolvedEmbedUrl: undefined,
+        streamWarning: undefined,
+      };
+      this.schedulePersist();
+      this.broadcastRoomState(room);
+      return room.state;
+    }
+
+    await this.activateTrack(room, nextTrack);
+    return room.state;
+  }
+
+  async playTrackNow(rawCode: string, trackId: string): Promise<RoomState> {
+    const room = this.getOrCreateRoom(rawCode);
+    const idx = room.state.queue.findIndex((t) => t.id === trackId);
+    if (idx === -1) return room.state;
+    const [picked] = room.state.queue.splice(idx, 1);
+    if (room.state.playback.currentTrack && !room.state.playback.currentTrack.isIdleTrack) {
+      room.state.history = [room.state.playback.currentTrack, ...room.state.history].slice(0, 40);
+    }
+    await this.activateTrack(room, picked);
+    return room.state;
+  }
+
+  private async activateTrack(room: ActiveRoom, track: MediaTrack): Promise<void> {
+    const resolved = await resolveTrackPlayback(
+      track,
+      room.state.playback.preferVideoMode,
+      room.state.rules.autoVipFallback,
+      {
+        bilibili: room.secrets.bilibiliCookie,
+        netease: room.secrets.neteaseCookie,
+      },
+    );
+
+    if (resolved.fallbackBvid) {
+      track.isVipFallback = true;
+      track.fallbackNote = `自动匹配 B站 ${resolved.fallbackBvid}`;
+    }
+
+    room.state.playback = {
+      ...room.state.playback,
+      currentTrack: track,
+      isPlaying: true,
+      positionSec: 0,
+      updatedAt: Date.now(),
+      resolvedStreamUrl: resolved.streamUrl,
+      resolvedMediaKind: resolved.mediaKind,
+      resolvedEmbedUrl: resolved.embedUrl,
+      streamWarning: resolved.warning,
+    };
+
+    this.schedulePersist();
+    this.broadcastRoomState(room);
+  }
+
+  async updatePlayback(
+    rawCode: string,
+    patch: Partial<{
+      isPlaying: boolean;
+      positionSec: number;
+      volume: number;
+      muted: boolean;
+      preferVideoMode: boolean;
+    }>,
+  ): Promise<RoomState> {
+    const room = this.getOrCreateRoom(rawCode);
+    const modeChanged =
+      typeof patch.preferVideoMode === 'boolean' &&
+      patch.preferVideoMode !== room.state.playback.preferVideoMode;
+
+    room.state.playback = {
+      ...room.state.playback,
+      ...(typeof patch.isPlaying === 'boolean' ? { isPlaying: patch.isPlaying } : {}),
+      ...(typeof patch.positionSec === 'number'
+        ? { positionSec: Math.max(0, patch.positionSec) }
+        : {}),
+      ...(typeof patch.volume === 'number'
+        ? { volume: Math.min(1, Math.max(0, patch.volume)) }
+        : {}),
+      ...(typeof patch.muted === 'boolean' ? { muted: patch.muted } : {}),
+      ...(typeof patch.preferVideoMode === 'boolean'
+        ? { preferVideoMode: patch.preferVideoMode }
+        : {}),
+      updatedAt: Date.now(),
+    };
+
+    // Re-resolve current Bilibili track if user switched between Audio and Video mode
+    if (modeChanged && room.state.playback.currentTrack) {
+      const resolved = await resolveTrackPlayback(
+        room.state.playback.currentTrack,
+        room.state.playback.preferVideoMode,
+        room.state.rules.autoVipFallback,
+        {
+          bilibili: room.secrets.bilibiliCookie,
+          netease: room.secrets.neteaseCookie,
+        },
+      );
+      room.state.playback.resolvedStreamUrl = resolved.streamUrl;
+      room.state.playback.resolvedMediaKind = resolved.mediaKind;
+      room.state.playback.resolvedEmbedUrl = resolved.embedUrl;
+      room.state.playback.streamWarning = resolved.warning;
+    }
+
+    this.broadcast(room, { type: 'playback:update', payload: room.state.playback });
+    return room.state;
+  }
+
+  mutateQueue(
+    rawCode: string,
+    action: 'pin' | 'remove' | 'moveUp' | 'moveDown' | 'clear',
+    trackId?: string,
+  ): RoomState {
+    const room = this.getOrCreateRoom(rawCode);
+    const q = room.state.queue;
+
+    if (action === 'clear') {
+      room.state.queue = [];
+    } else if (trackId) {
+      const idx = q.findIndex((t) => t.id === trackId);
+      if (idx !== -1) {
+        if (action === 'remove') {
+          q.splice(idx, 1);
+        } else if (action === 'pin') {
+          const [item] = q.splice(idx, 1);
+          item.pinned = true;
+          q.unshift(item);
+        } else if (action === 'moveUp' && idx > 0) {
+          [q[idx - 1], q[idx]] = [q[idx], q[idx - 1]];
+        } else if (action === 'moveDown' && idx < q.length - 1) {
+          [q[idx + 1], q[idx]] = [q[idx], q[idx + 1]];
+        }
+      }
+    }
+
+    this.schedulePersist();
+    this.broadcast(room, { type: 'queue:update', payload: room.state.queue });
+    return room.state;
+  }
+
+  updateRules(rawCode: string, patch: Partial<RequestRuleConfig>): RoomState {
+    const room = this.getOrCreateRoom(rawCode);
+    room.state.rules = { ...room.state.rules, ...patch };
+    this.schedulePersist();
+    this.broadcastRoomState(room);
+    return room.state;
+  }
+
+  updateOverlay(rawCode: string, patch: Partial<OverlayConfig>): RoomState {
+    const room = this.getOrCreateRoom(rawCode);
+    room.state.overlay = { ...room.state.overlay, ...patch };
+    this.schedulePersist();
+    this.broadcastRoomState(room);
+    return room.state;
+  }
+
+  updateRoomMeta(rawCode: string, roomName: string): RoomState {
+    const room = this.getOrCreateRoom(rawCode);
+    if (roomName.trim()) {
+      room.state.roomName = roomName.trim().slice(0, 48);
+      this.schedulePersist();
+      this.broadcastRoomState(room);
+    }
+    return room.state;
+  }
+
+  addIdleTrack(rawCode: string, item: SearchResultItem): RoomState {
+    const room = this.getOrCreateRoom(rawCode);
+    const track: MediaTrack = {
+      id: `idle-${crypto.randomUUID()}`,
+      sourceId: item.sourceId,
+      bvid: item.bvid,
+      cid: item.cid,
+      source: item.source,
+      mediaKind: item.mediaKind,
+      title: item.title,
+      artist: item.artist,
+      coverUrl: item.coverUrl,
+      durationSec: item.durationSec,
+      requesterName: '空闲歌单',
+      addedAt: Date.now(),
+      isIdleTrack: true,
+      directUrl: item.directUrl,
+      embedUrl: item.embedUrl,
+    };
+    room.state.idlePlaylist.push(track);
+    this.schedulePersist();
+    this.broadcastRoomState(room);
+    return room.state;
+  }
+
+  removeIdleTrack(rawCode: string, trackId: string): RoomState {
+    const room = this.getOrCreateRoom(rawCode);
+    room.state.idlePlaylist = room.state.idlePlaylist.filter((t) => t.id !== trackId);
+    this.schedulePersist();
+    this.broadcastRoomState(room);
+    return room.state;
+  }
+
+  exportPortableConfig(rawCode: string): PortableRoomConfig {
+    const room = this.getOrCreateRoom(rawCode);
+    return {
+      schemaVersion: 1,
+      exportedAt: new Date().toISOString(),
+      roomName: room.state.roomName,
+      bilibiliRoomId: room.state.liveBridge.bilibiliRoomId,
+      rules: room.state.rules,
+      overlay: room.state.overlay,
+      idlePlaylist: room.state.idlePlaylist,
+    };
+  }
+
+  importPortableConfig(rawCode: string, cfg: Partial<PortableRoomConfig>): RoomState {
+    const room = this.getOrCreateRoom(rawCode);
+    if (cfg.roomName && typeof cfg.roomName === 'string') {
+      room.state.roomName = cfg.roomName.slice(0, 48);
+    }
+    if (cfg.rules && typeof cfg.rules === 'object') {
+      room.state.rules = { ...createDefaultRules(), ...cfg.rules };
+    }
+    if (cfg.overlay && typeof cfg.overlay === 'object') {
+      room.state.overlay = { ...createDefaultOverlay(), ...cfg.overlay };
+    }
+    if (Array.isArray(cfg.idlePlaylist) && cfg.idlePlaylist.length > 0) {
+      room.state.idlePlaylist = cfg.idlePlaylist.slice(0, 50);
+    }
+    if (typeof cfg.bilibiliRoomId === 'string') {
+      room.state.liveBridge.bilibiliRoomId = cfg.bilibiliRoomId.replace(/\D/g, '');
+    }
+    this.schedulePersist();
+    this.broadcastRoomState(room);
+    return room.state;
+  }
+
+  // ==========================================
+  // Danmaku & Gift Command Processor
+  // ==========================================
+  async handleIncomingDanmaku(
+    roomOrCode: ActiveRoom | string,
+    username: string,
+    rawContent: string,
+    uid?: string,
+    guardLevel: GuardLevel = 0,
+  ): Promise<{ handled: boolean; resultNote?: string }> {
+    const room = typeof roomOrCode === 'string' ? this.getOrCreateRoom(roomOrCode) : roomOrCode;
+    const content = rawContent.trim();
+    if (!content) return { handled: false };
+
+    const rules = room.state.rules;
+    const prefix = rules.commandPrefix.trim() || '点歌';
+
+    // 1. Song Request command: 点歌 [网易云|B站] <关键词/BV号/链接>
+    if (content.startsWith(prefix)) {
+      let query = content.slice(prefix.length).trim();
+      let preferredSource = rules.defaultSource;
+
+      if (query.startsWith('网易云') || query.toLowerCase().startsWith('wy')) {
+        preferredSource = 'netease';
+        query = query.replace(/^(网易云|wy)/i, '').trim();
+      } else if (query.startsWith('B站') || query.startsWith('b站') || query.toLowerCase().startsWith('bili')) {
+        preferredSource = 'bilibili_video';
+        query = query.replace(/^(B站|b站|bili)/i, '').trim();
+      }
+
+      if (!query) {
+        const note = `用法：${prefix} 歌名 / BV号 / 网易云链接`;
+        this.pushDanmakuEvent(room, {
+          id: `dm-${crypto.randomUUID()}`,
+          type: 'command',
+          username,
+          uid,
+          guardLevel,
+          content,
+          resultNote: note,
+          accepted: false,
+          timestamp: Date.now(),
+        });
+        return { handled: true, resultNote: note };
+      }
+
+      const results = await parseDirectInputOrSearch(query, preferredSource, {
+        bilibili: room.secrets.bilibiliCookie,
+        netease: room.secrets.neteaseCookie,
+      });
+
+      if (results.length === 0) {
+        const note = `未搜索到「${query}」相关音源`;
+        this.pushDanmakuEvent(room, {
+          id: `dm-${crypto.randomUUID()}`,
+          type: 'command',
+          username,
+          uid,
+          guardLevel,
+          content,
+          resultNote: note,
+          accepted: false,
+          timestamp: Date.now(),
+        });
+        return { handled: true, resultNote: note };
+      }
+
+      const enqueueRes = await this.enqueueTrack(room.state.roomCode, results[0], {
+        name: username,
+        uid,
+        guardLevel,
+      });
+
+      this.pushDanmakuEvent(room, {
+        id: `dm-${crypto.randomUUID()}`,
+        type: 'command',
+        username,
+        uid,
+        guardLevel,
+        content,
+        resultNote: enqueueRes.message,
+        accepted: enqueueRes.ok,
+        timestamp: Date.now(),
+      });
+      return { handled: true, resultNote: enqueueRes.message };
+    }
+
+    // 2. Skip command (切歌)
+    if (content === rules.skipCommand.trim()) {
+      const current = room.state.playback.currentTrack;
+      const isRequester =
+        current && ((uid && current.requesterUid === uid) || current.requesterName === username);
+      if (current && ((rules.allowRequesterSkip && isRequester) || guardLevel > 0)) {
+        await this.playNext(room.state.roomCode);
+        const note = `已切歌（跳过《${current.title}》）`;
+        this.pushDanmakuEvent(room, {
+          id: `dm-${crypto.randomUUID()}`,
+          type: 'command',
+          username,
+          uid,
+          guardLevel,
+          content,
+          resultNote: note,
+          accepted: true,
+          timestamp: Date.now(),
+        });
+        return { handled: true, resultNote: note };
+      }
+      const note = '仅点歌本人或大航海舰长可执行切歌';
+      this.pushDanmakuEvent(room, {
+        id: `dm-${crypto.randomUUID()}`,
+        type: 'command',
+        username,
+        uid,
+        guardLevel,
+        content,
+        resultNote: note,
+        accepted: false,
+        timestamp: Date.now(),
+      });
+      return { handled: true, resultNote: note };
+    }
+
+    // 3. Withdraw command (撤回)
+    if (content === rules.withdrawCommand.trim()) {
+      const userKey = uid || username;
+      const idx = [...room.state.queue]
+        .reverse()
+        .findIndex((t) => (t.requesterUid || t.requesterName) === userKey);
+      if (idx !== -1) {
+        const realIdx = room.state.queue.length - 1 - idx;
+        const [removed] = room.state.queue.splice(realIdx, 1);
+        this.schedulePersist();
+        this.broadcast(room, { type: 'queue:update', payload: room.state.queue });
+        const note = `已撤回《${removed.title}》`;
+        this.pushDanmakuEvent(room, {
+          id: `dm-${crypto.randomUUID()}`,
+          type: 'command',
+          username,
+          uid,
+          guardLevel,
+          content,
+          resultNote: note,
+          accepted: true,
+          timestamp: Date.now(),
+        });
+        return { handled: true, resultNote: note };
+      }
+      const note = '队列中没有你点播的歌曲';
+      this.pushDanmakuEvent(room, {
+        id: `dm-${crypto.randomUUID()}`,
+        type: 'command',
+        username,
+        uid,
+        guardLevel,
+        content,
+        resultNote: note,
+        accepted: false,
+        timestamp: Date.now(),
+      });
+      return { handled: true, resultNote: note };
+    }
+
+    // 4. Pin command (置顶 - guards only)
+    if (content === rules.pinCommand.trim()) {
+      if (guardLevel > 0) {
+        const userKey = uid || username;
+        const found = room.state.queue.find((t) => (t.requesterUid || t.requesterName) === userKey);
+        if (found) {
+          this.mutateQueue(room.state.roomCode, 'pin', found.id);
+          const note = `舰长特权已置顶《${found.title}》`;
+          this.pushDanmakuEvent(room, {
+            id: `dm-${crypto.randomUUID()}`,
+            type: 'command',
+            username,
+            uid,
+            guardLevel,
+            content,
+            resultNote: note,
+            accepted: true,
+            timestamp: Date.now(),
+          });
+          return { handled: true, resultNote: note };
+        }
+      }
+    }
+
+    // Regular chat danmaku
+    this.pushDanmakuEvent(room, {
+      id: `dm-${crypto.randomUUID()}`,
+      type: 'danmaku',
+      username,
+      uid,
+      guardLevel,
+      content,
+      timestamp: Date.now(),
+    });
+    return { handled: false };
+  }
+
+  handleIncomingGift(
+    roomOrCode: ActiveRoom | string,
+    username: string,
+    uid: string | undefined,
+    giftName: string,
+    num: number,
+    totalCoinYuan: number,
+  ): void {
+    const room = typeof roomOrCode === 'string' ? this.getOrCreateRoom(roomOrCode) : roomOrCode;
+    const threshold = room.state.rules.giftPinThresholdCoin;
+    let resultNote: string | undefined;
+    let accepted = false;
+
+    if (threshold > 0 && totalCoinYuan >= threshold) {
+      const userKey = uid || username;
+      const target = room.state.queue.find((t) => (t.requesterUid || t.requesterName) === userKey);
+      if (target) {
+        this.mutateQueue(room.state.roomCode, 'pin', target.id);
+        resultNote = `触发礼物插队规则，已自动置顶《${target.title}》`;
+        accepted = true;
+      } else {
+        resultNote = `已达到 ¥${threshold} 插队门槛（队列暂无该用户歌曲）`;
+      }
+    }
+
+    this.pushDanmakuEvent(room, {
+      id: `gift-${crypto.randomUUID()}`,
+      type: 'gift',
+      username,
+      uid,
+      content: `投喂 ${giftName} × ${num}${totalCoinYuan > 0 ? `（¥${totalCoinYuan.toFixed(1)}）` : ''}`,
+      resultNote,
+      accepted,
+      timestamp: Date.now(),
+    });
+  }
+}
