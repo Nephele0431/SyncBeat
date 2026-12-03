@@ -1,6 +1,10 @@
 node_modules/
 build/
 dist/
+dist-server/
+.desktop-build/
+release/
+data/
 coverage/
 .DS_Store
 *.log

@@ -18,7 +18,9 @@ import type {
 import { BilibiliLiveBridge } from './bilibiliLive.ts';
 import { parseDirectInputOrSearch, resolveTrackPlayback } from './mediaProviders.ts';
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DATA_DIR = process.env.SYNCBEAT_DATA_DIR
+  ? path.resolve(process.env.SYNCBEAT_DATA_DIR)
+  : path.resolve(process.cwd(), 'data');
 const STORE_PATH = path.resolve(DATA_DIR, 'rooms.json');
 
 interface RoomSecrets {

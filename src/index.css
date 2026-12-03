@@ -52,3 +52,11 @@ html.obs-transparent body {
     animation: none;
   }
 }
+
+.desktop-drag {
+  -webkit-app-region: drag;
+}
+
+.desktop-no-drag {
+  -webkit-app-region: no-drag;
+}

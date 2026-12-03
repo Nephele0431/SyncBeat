@@ -5,7 +5,6 @@ import {
   Check,
   Copy,
   Disc3,
-  Download,
   ExternalLink,
   Gift,
   Layers,
@@ -25,7 +24,8 @@ import {
   Unplug,
   UserCheck,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
+import { type DesktopPlaybackCommand, useDesktopBridge } from '../hooks/useDesktopBridge';
 import { useRoomSync } from '../hooks/useRoomSync';
 import type { GuardLevel, OverlaySkin, SearchResultItem } from '../types';
 import {
@@ -38,6 +38,7 @@ import {
 } from '../utils/format';
 import { AccountsPanel, PortabilityPanel } from './AccountAndPortabilityPanels';
 import { CoverArt } from './CoverArt';
+import { DesktopTitleBar } from './DesktopTitleBar';
 import { MediaPlayerEngine } from './MediaPlayerEngine';
 import { ObsOverlayRenderer } from './ObsOverlayView';
 
@@ -96,6 +97,29 @@ export function StudioConsole({
   };
 
   const state = sync.roomState;
+  const stateRef = useRef(state);
+  stateRef.current = state;
+
+  const handleDesktopCommand = useCallback(
+    (cmd: DesktopPlaybackCommand) => {
+      const current = stateRef.current;
+      if (!current) return;
+      if (cmd === 'next-track') {
+        void sync.queueAction('next').catch((e) => notify(e.message));
+      } else if (cmd === 'toggle-play') {
+        void sync
+          .updatePlayback({ isPlaying: !current.playback.isPlaying })
+          .catch((e) => notify(e.message));
+      } else if (cmd === 'toggle-mute') {
+        void sync
+          .updatePlayback({ muted: !current.playback.muted })
+          .catch((e) => notify(e.message));
+      }
+    },
+    [sync],
+  );
+
+  const desktop = useDesktopBridge(handleDesktopCommand);
 
   const handleSearch = async (e?: React.FormEvent, overrideQuery?: string) => {
     if (e) e.preventDefault();
@@ -207,7 +231,20 @@ export function StudioConsole({
   const activeNavTitle = NAV_ITEMS.find((n) => n.id === activeTab)?.label || '播控与队列';
 
   return (
-    <div className="min-h-screen flex bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+    <div
+      className={`${desktop.isDesktop ? 'h-screen overflow-hidden' : 'min-h-screen'} flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100`}
+    >
+      {desktop.isDesktop && (
+        <DesktopTitleBar
+          desktopState={desktop.desktopState}
+          roomCode={roomCode}
+          onToggleAlwaysOnTop={() => void desktop.setAlwaysOnTop(!desktop.desktopState.alwaysOnTop)}
+          onMinimize={() => void desktop.minimize()}
+          onToggleMaximize={() => void desktop.toggleMaximize()}
+          onClose={() => void desktop.closeWindow()}
+        />
+      )}
+      <div className="flex-1 min-h-0 flex">
       {/* Desktop Sidebar (240px) */}
       <aside className="hidden lg:flex lg:flex-col w-60 shrink-0 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
         <div className="h-16 px-5 flex items-center border-b border-slate-200 dark:border-slate-800">
@@ -261,20 +298,11 @@ export function StudioConsole({
             <span>在线设备</span>
             <span className="font-mono tabular-nums">{state?.devices.length || 1} 台</span>
           </div>
-          <a
-            href="/api/package/download"
-            download="SyncBeat-Live-Portable.zip"
-            onClick={() => notify('正在生成并下载本地便携打包版 SyncBeat-Live-Portable.zip')}
-            className="mt-2 w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
-          >
-            <Download className="w-3.5 h-3.5" />
-            下载本地打包版 (.zip)
-          </a>
         </div>
       </aside>
 
       {/* Main Content Shell */}
-      <div className="flex-1 min-w-0 flex flex-col">
+      <div className={`flex-1 min-w-0 flex flex-col ${desktop.isDesktop ? 'overflow-y-auto' : ''}`}>
         {/* Clean 3-Zone Top Bar */}
         <header className="h-16 px-4 sm:px-6 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4 sticky top-0 z-20">
           <div className="flex items-center gap-2 text-sm min-w-0">
@@ -1411,6 +1439,11 @@ export function StudioConsole({
               {activeTab === 'portability' && (
                 <PortabilityPanel
                   roomState={state}
+                  desktopState={desktop.desktopState}
+                  onSetAlwaysOnTop={desktop.setAlwaysOnTop}
+                  onSetCloseToTray={desktop.setCloseToTray}
+                  onSetGlobalHotkeys={desktop.setGlobalHotkeys}
+                  onOpenDataFolder={desktop.openDataFolder}
                   onSetPasscode={sync.setPasscode}
                   onExportConfig={sync.exportConfig}
                   onImportConfig={sync.importConfig}
@@ -1421,6 +1454,7 @@ export function StudioConsole({
             </>
           )}
         </main>
+      </div>
       </div>
     </div>
   );

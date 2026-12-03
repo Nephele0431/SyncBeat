@@ -1,0 +1,84 @@
+name: Build Standalone Desktop Client
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-desktop:
+    name: Build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            build_cmd: npm run build:win
+            artifact_name: SyncBeat-Live-Windows
+            artifact_paths: .desktop-build/release/*.exe
+          - os: macos-latest
+            build_cmd: npm run build:mac
+            artifact_name: SyncBeat-Live-macOS
+            artifact_paths: .desktop-build/release/*.dmg
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Normalize package.json versions for public npm registry
+        shell: bash
+        run: |
+          node -e '
+            const fs = require("fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            if (pkg.dependencies?.vite?.startsWith("^8.")) pkg.dependencies.vite = "^6.3.5";
+            if (pkg.dependencies?.["@vitejs/plugin-react"]?.startsWith("^6.")) pkg.dependencies["@vitejs/plugin-react"] = "^4.5.2";
+            if (pkg.devDependencies?.typescript?.startsWith("^7.")) pkg.devDependencies.typescript = "^5.8.3";
+            fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2));
+          '
+
+      - name: Install build dependencies and compile web + embedded server
+        shell: bash
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
+
+      - name: Stage isolated Electron desktop build workspace
+        shell: bash
+        run: |
+          rm -rf .desktop-build
+          mkdir -p .desktop-build
+          cp -R dist .desktop-build/dist
+          cp -R dist-server .desktop-build/dist-server
+          cp -R electron .desktop-build/electron
+          cp package.local.json .desktop-build/package.json
+
+      - name: Package Electron standalone client
+        working-directory: .desktop-build
+        shell: bash
+        run: |
+          npm install --no-audit --no-fund
+          ${{ matrix.build_cmd }}
+
+      - name: Upload desktop binary artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: ${{ matrix.artifact_paths }}
+          if-no-files-found: error
+
+      - name: Publish to GitHub Release (on version tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ matrix.artifact_paths }}

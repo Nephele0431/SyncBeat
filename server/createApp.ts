@@ -13,7 +13,6 @@ import {
   verifyBilibiliCookie,
   verifyNetEaseCookie,
 } from './mediaProviders.ts';
-import { createPortableZipPackage } from './packager.ts';
 import { RoomManager, sanitizeRoomCode } from './roomManager.ts';
 
 export interface SyncBeatAppBundle {
@@ -244,20 +243,6 @@ export function createSyncBeatApp(): SyncBeatAppBundle {
       res.json({ dataUrl });
     } catch {
       res.status(500).json({ error: 'QR generation failed' });
-    }
-  });
-
-  // Portable local app package download (.zip with zero-dependency server.cjs + dist + Electron shell)
-  app.get('/api/package/download', (_req, res) => {
-    try {
-      const { buffer, fileCount } = createPortableZipPackage();
-      res.setHeader('Content-Type', 'application/zip');
-      res.setHeader('Content-Disposition', 'attachment; filename="SyncBeat-Live-Portable.zip"');
-      res.setHeader('Content-Length', String(buffer.length));
-      res.setHeader('X-Package-Files', String(fileCount));
-      res.send(buffer);
-    } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : '打包失败' });
     }
   });
 

@@ -1,19 +1,13 @@
 {
   "name": "syncbeat-live",
   "version": "1.0.0",
-  "description": "音律直播台 · SyncBeat Live — 融合网易云与B站音视频、账号登录、OBS透明组件与多端实时同步的直播点歌台",
+  "description": "音律直播台 · SyncBeat Live — 独立桌面客户端，融合网易云与B站音视频、账号登录、系统托盘后台播放、全局快捷键与OBS透明组件",
   "main": "electron/main.cjs",
   "scripts": {
-    "start": "node dist-server/server.cjs",
     "desktop": "electron .",
     "build:exe": "electron-builder --win portable",
+    "build:win": "electron-builder --win portable nsis",
     "build:mac": "electron-builder --mac dmg"
-  },
-  "dependencies": {
-    "dotenv": "^16.4.7",
-    "express": "^4.21.2",
-    "qrcode": "^1.5.4",
-    "ws": "^8.18.0"
   },
   "devDependencies": {
     "electron": "^35.0.0",
@@ -22,6 +16,7 @@
   "build": {
     "appId": "com.syncbeat.live",
     "productName": "SyncBeatLive",
+    "asar": false,
     "directories": {
       "output": "release"
     },
@@ -36,11 +31,31 @@
         {
           "target": "portable",
           "arch": ["x64"]
+        },
+        {
+          "target": "nsis",
+          "arch": ["x64"]
         }
       ]
     },
     "portable": {
       "artifactName": "SyncBeat-Live-Portable.exe"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "artifactName": "SyncBeat-Live-Setup.exe"
+    },
+    "mac": {
+      "category": "public.app-category.music",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": ["arm64", "x64"]
+        }
+      ],
+      "artifactName": "SyncBeat-Live-${arch}.dmg"
     }
   }
 }

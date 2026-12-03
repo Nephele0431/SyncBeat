@@ -3,9 +3,12 @@ import {
   Copy,
   Download,
   ExternalLink,
+  FolderOpen,
   KeyRound,
+  Keyboard,
   Laptop,
   LogOut,
+  Monitor,
   QrCode,
   RefreshCw,
   ShieldCheck,
@@ -14,6 +17,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import type { DesktopClientState } from '../hooks/useDesktopBridge';
 import type { PortableRoomConfig, RoomState } from '../types';
 import { buildModeUrl, formatTimeClock } from '../utils/format';
 import { CoverArt } from './CoverArt';
@@ -334,6 +338,11 @@ export function AccountsPanel({
 
 interface PortabilityPanelProps {
   roomState: RoomState;
+  desktopState: DesktopClientState;
+  onSetAlwaysOnTop: (enabled: boolean) => Promise<void>;
+  onSetCloseToTray: (enabled: boolean) => Promise<void>;
+  onSetGlobalHotkeys: (enabled: boolean) => Promise<void>;
+  onOpenDataFolder: () => Promise<boolean> | undefined;
   onSetPasscode: (passcode: string) => Promise<unknown>;
   onExportConfig: () => Promise<PortableRoomConfig>;
   onImportConfig: (cfg: Partial<PortableRoomConfig>) => Promise<unknown>;
@@ -343,6 +352,11 @@ interface PortabilityPanelProps {
 
 export function PortabilityPanel({
   roomState,
+  desktopState,
+  onSetAlwaysOnTop,
+  onSetCloseToTray,
+  onSetGlobalHotkeys,
+  onOpenDataFolder,
   onSetPasscode,
   onExportConfig,
   onImportConfig,
@@ -649,6 +663,116 @@ export function PortabilityPanel({
           </div>
         </section>
       </div>
+
+      {/* Standalone Desktop Client Native Controls */}
+      <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <Monitor className="w-4 h-4 text-slate-500" />
+              <h3 className="text-base font-semibold">独立桌面客户端控制</h3>
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {desktopState.isDesktop
+                ? `当前运行于 Electron 原生桌面客户端（本地服务端口 ${desktopState.serverPort}，后台音频防休眠已激活）`
+                : '当前为浏览器预览态；运行 Electron 独立客户端（Windows .exe / macOS .dmg）时将自动激活系统托盘、全局快捷键与无边框置顶窗口'}
+            </p>
+          </div>
+          {desktopState.isDesktop && (
+            <button
+              type="button"
+              onClick={() => void onOpenDataFolder()}
+              className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+            >
+              <FolderOpen className="w-3.5 h-3.5" />
+              打开本地数据目录
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+          <label
+            className={`flex items-center justify-between gap-3 p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 ${
+              desktopState.isDesktop ? 'cursor-pointer' : 'opacity-65 cursor-not-allowed'
+            }`}
+          >
+            <div>
+              <div className="font-medium text-slate-800 dark:text-slate-200">关闭时最小化到系统托盘</div>
+              <div className="text-slate-500 dark:text-slate-400 mt-0.5">后台稳定播歌与监听弹幕</div>
+            </div>
+            <input
+              type="checkbox"
+              disabled={!desktopState.isDesktop}
+              checked={desktopState.closeToTray}
+              onChange={(e) => {
+                void onSetCloseToTray(e.target.checked);
+                onNotify(e.target.checked ? '已开启关闭缩入系统托盘' : '关闭窗口将直接退出客户端');
+              }}
+              className="accent-rose-600 shrink-0"
+            />
+          </label>
+
+          <label
+            className={`flex items-center justify-between gap-3 p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 ${
+              desktopState.isDesktop ? 'cursor-pointer' : 'opacity-65 cursor-not-allowed'
+            }`}
+          >
+            <div>
+              <div className="font-medium text-slate-800 dark:text-slate-200">窗口始终置顶</div>
+              <div className="text-slate-500 dark:text-slate-400 mt-0.5">单屏直播时方便随时切歌</div>
+            </div>
+            <input
+              type="checkbox"
+              disabled={!desktopState.isDesktop}
+              checked={desktopState.alwaysOnTop}
+              onChange={(e) => {
+                void onSetAlwaysOnTop(e.target.checked);
+                onNotify(e.target.checked ? '已开启客户端窗口置顶' : '已取消客户端窗口置顶');
+              }}
+              className="accent-rose-600 shrink-0"
+            />
+          </label>
+
+          <label
+            className={`flex items-center justify-between gap-3 p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 ${
+              desktopState.isDesktop ? 'cursor-pointer' : 'opacity-65 cursor-not-allowed'
+            }`}
+          >
+            <div>
+              <div className="font-medium text-slate-800 dark:text-slate-200">全局游戏内快捷键</div>
+              <div className="text-slate-500 dark:text-slate-400 mt-0.5">全屏游戏无需切窗控歌</div>
+            </div>
+            <input
+              type="checkbox"
+              disabled={!desktopState.isDesktop}
+              checked={desktopState.globalHotkeysEnabled}
+              onChange={(e) => {
+                void onSetGlobalHotkeys(e.target.checked);
+                onNotify(e.target.checked ? '已启用全局快捷键' : '已停用全局快捷键');
+              }}
+              className="accent-rose-600 shrink-0"
+            />
+          </label>
+        </div>
+
+        <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-slate-500 dark:text-slate-400">
+          <div className="flex items-center gap-1.5 text-slate-700 dark:text-slate-300 font-medium">
+            <Keyboard className="w-3.5 h-3.5" />
+            <span>全局快捷键映射</span>
+          </div>
+          <span>
+            切下一首 <span className="font-mono text-slate-800 dark:text-slate-200 ml-1">{desktopState.hotkeys.nextTrack}</span>
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            播放 / 暂停 <span className="font-mono text-slate-800 dark:text-slate-200 ml-1">{desktopState.hotkeys.togglePlay}</span>
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            静音切换 <span className="font-mono text-slate-800 dark:text-slate-200 ml-1">{desktopState.hotkeys.toggleMute}</span>
+          </span>
+        </div>
+      </section>
     </div>
   );
 }
