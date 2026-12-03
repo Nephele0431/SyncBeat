@@ -503,7 +503,20 @@ export function createSyncBeatApp(): SyncBeatAppBundle {
   });
 
   function attachWebSocket(server: http.Server): WebSocketServer {
-    const wss = new WebSocketServer({ server, path: '/ws' });
+    const wss = new WebSocketServer({ noServer: true });
+
+    server.on('upgrade', (req, socket, head) => {
+      try {
+        const pathname = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`).pathname;
+        if (pathname !== '/ws') return;
+        wss.handleUpgrade(req, socket, head, (ws) => {
+          wss.emit('connection', ws, req);
+        });
+      } catch {
+        socket.destroy();
+      }
+    });
+
     wss.on('connection', (ws, req) => {
       const url = new URL(req.url || '/ws', `http://${req.headers.host || 'localhost'}`);
       const roomCode = sanitizeRoomCode(url.searchParams.get('room') || 'STUDIO-01');

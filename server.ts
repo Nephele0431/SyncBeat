@@ -9,11 +9,16 @@ const isProduction = process.env.NODE_ENV === 'production' || process.argv.inclu
 
 async function bootstrap() {
   const { app, attachWebSocket } = createSyncBeatApp();
+  const server = http.createServer(app);
+  attachWebSocket(server);
 
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: { server },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -24,9 +29,6 @@ async function bootstrap() {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
-
-  const server = http.createServer(app);
-  attachWebSocket(server);
 
   server.listen(PORT, '0.0.0.0', () => {
     printServerUrls(PORT);
