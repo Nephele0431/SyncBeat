@@ -1,37 +1,37 @@
-# 音律直播台 · SyncBeat Live（本地便携版）
+# 音律直播台 · SyncBeat Live（免安装本地便携版）
 
-融合 **AwooMusicBot**（高颜值 UI、网易云音乐、OBS 透明组件、大航海与礼物规则）与 **BiliAudioBot**（B站音视频点歌、VIP 自动替补、账号扫码登录）的跨设备直播点歌系统。
+融合 **AwooMusicBot**（OBS 透明组件、网易云音乐、大航海与礼物规则）与 **BiliAudioBot**（B站音视频点歌、VIP 自动替补、B站扫码/Cookie 登录）的跨设备直播点歌系统。
 
-## 快速启动（本地运行）
+## 为什么现在可以真正开箱即用？
+压缩包内已预编译全部运行组件：
+- **`dist-server/server.cjs`**：已将 Express、WebSocket、二维码、B站/网易云代理引擎打包为**单文件零依赖服务端**，运行**不需要 `npm install`**。
+- **`dist/`**：已预编译的完整前端界面与 OBS 组件。
+- **`electron/main.cjs` + `build-windows-exe.bat`**：如需像 AwooMusicBot / BiliAudioBot 一样生成免 Node.js 的独立单文件 Windows `.exe`，可一键封装。
 
-### 前置环境
-安装 **Node.js 20+**（官方下载：https://nodejs.org/ ）。
+---
 
-### Windows 用户（推荐）
-1. 解压压缩包到任意文件夹（建议路径不含特殊符号）。
-2. 双击运行 **`start-windows.bat`**。
-3. 首次运行会自动安装依赖，随后自动启动本地服务并在浏览器打开 `http://localhost:3000`。
+## 方式一：零依赖直接启动（推荐，仅需 Node.js 20+）
 
-### macOS / Linux 用户
-1. 在终端进入解压目录：
-   ```bash
-   chmod +x start-mac-linux.sh
-   ./start-mac-linux.sh
-   ```
-2. 服务启动后打开 `http://localhost:3000`。
+### Windows
+1. 完整解压本压缩包。
+2. 双击 **`start-windows.bat`**。
+3. 无需联网装依赖，脚本会直接运行 `node dist-server\server.cjs` 并以独立桌面窗口模式打开主控台（支持自动后台播放与自动避让被占用端口）。
 
-### 手动命令启动
+### macOS / Linux
 ```bash
-npm install
-npm run build
-npx tsx server.ts --prod
+chmod +x start-mac-linux.sh
+./start-mac-linux.sh
 ```
 
-## 多设备局域网互联与 OBS 接入
+---
 
-启动后，终端会自动打印本机的 **局域网访问地址**（例如 `http://192.168.1.105:3000`）：
+## 方式二：封装为独立 Windows 单文件 `.exe`（无需 Node.js 拷贝到任意电脑）
+1. 在已安装 Node.js 20+ 的电脑上，双击 **`build-windows-exe.bat`**（内置国内 npmmirror 镜像加速）。
+2. 打包完成后会在 `release\SyncBeat-Live-Portable.exe` 生成包含 Electron + Node.js 的独立绿色可执行程序。
 
-- **主控台（直播电脑）**：`http://localhost:3000/?room=STUDIO-01`
-- **副屏遥控（手机 / 平板）**：在主控台「多端互联」页扫码，或访问 `http://<本机局域网IP>:3000/?mode=remote&room=STUDIO-01`
-- **OBS 透明浏览器源**：在 OBS Studio / B站直播姬中添加「浏览器源」，填入主控台「OBS 透明组件」页复制的地址，建议尺寸 `480 × 320`。
-- **换电脑迁移**：在「多端互联」页点击「导出配置」保存 JSON 快照，新设备导入即可恢复全部点歌规则、OBS 皮肤与空闲歌单。
+---
+
+## 多设备局域网同步与 OBS 接入
+启动后，终端会打印本机的**局域网地址**（如 `http://192.168.1.105:3000`）：
+- **OBS 透明浏览器源**：在 OBS Studio / B站直播姬中添加「浏览器源」，填入 `http://localhost:3000/?mode=overlay&room=STUDIO-01`（建议尺寸 `480 × 320`）。
+- **手机/平板副屏遥控**：在同一 Wi-Fi 下打开「多端互联」扫码即可控制切歌、音量与插队。

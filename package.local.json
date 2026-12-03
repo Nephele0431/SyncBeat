@@ -1,0 +1,46 @@
+{
+  "name": "syncbeat-live",
+  "version": "1.0.0",
+  "description": "音律直播台 · SyncBeat Live — 融合网易云与B站音视频、账号登录、OBS透明组件与多端实时同步的直播点歌台",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "start": "node dist-server/server.cjs",
+    "desktop": "electron .",
+    "build:exe": "electron-builder --win portable",
+    "build:mac": "electron-builder --mac dmg"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "qrcode": "^1.5.4",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.syncbeat.live",
+    "productName": "SyncBeatLive",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-server/**/*",
+      "electron/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ]
+    },
+    "portable": {
+      "artifactName": "SyncBeat-Live-Portable.exe"
+    }
+  }
+}

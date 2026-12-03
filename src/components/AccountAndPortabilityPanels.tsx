@@ -6,7 +6,6 @@ import {
   KeyRound,
   Laptop,
   LogOut,
-  Package,
   QrCode,
   RefreshCw,
   ShieldCheck,
@@ -436,37 +435,6 @@ export function PortabilityPanel({
 
   return (
     <div className="space-y-6">
-      {/* Local Portable App Package Download */}
-      <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
-        <div className="space-y-1.5 min-w-0">
-          <div className="flex items-center gap-2">
-            <Package className="w-4 h-4 text-rose-600 shrink-0" />
-            <h3 className="text-base font-semibold">本地便携打包版（SyncBeat-Live-Portable.zip）</h3>
-          </div>
-          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed max-w-2xl">
-            已包含完整前后端源码、预编译生产包（dist）、Windows 双击启动脚本（start-windows.bat）、macOS/Linux 启动脚本（start-mac-linux.sh）与局域网多端部署说明。解压后双击脚本即可在本机启动并供局域网内手机、平板与 OBS 同步访问。
-          </p>
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 dark:text-slate-400 pt-0.5">
-            <span>Windows · 双击 start-windows.bat</span>
-            <span aria-hidden="true">·</span>
-            <span>macOS / Linux · ./start-mac-linux.sh</span>
-            <span aria-hidden="true">·</span>
-            <span>仅需 Node.js 20+</span>
-          </div>
-        </div>
-        <div className="flex items-center gap-2.5 shrink-0">
-          <a
-            href="/api/package/download"
-            download="SyncBeat-Live-Portable.zip"
-            onClick={() => onNotify('正在打包并下载 SyncBeat-Live-Portable.zip')}
-            className="flex items-center gap-2 px-5 py-2.5 text-sm font-medium rounded-lg bg-rose-600 text-white hover:bg-rose-700 transition-colors whitespace-nowrap"
-          >
-            <Download className="w-4 h-4" />
-            下载本地打包版 (.zip)
-          </a>
-        </div>
-      </section>
-
       {/* Multi-Device URLs + Scannable QR Code */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <section className="lg:col-span-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
