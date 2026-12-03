@@ -408,18 +408,21 @@ export function StudioConsole({
             </div>
           ) : (
             <>
+              {/* Persistent Unified Audio/Video Media Player Engine (stays mounted across all tabs) */}
+              <MediaPlayerEngine
+                playback={state.playback}
+                compact={activeTab !== 'console'}
+                onExpandConsole={() => setActiveTab('console')}
+                onUpdatePlayback={sync.updatePlayback}
+                onNext={() => sync.queueAction('next')}
+                onProgressSync={sync.sendPlaybackProgress}
+              />
+
               {/* ========================================== */}
               {/* TAB 1: STUDIO CONSOLE & LIVE QUEUE         */}
               {/* ========================================== */}
               {activeTab === 'console' && (
                 <div className="space-y-6">
-                  {/* Unified Audio/Video Media Player Engine */}
-                  <MediaPlayerEngine
-                    playback={state.playback}
-                    onUpdatePlayback={sync.updatePlayback}
-                    onNext={() => sync.queueAction('next')}
-                    onProgressSync={sync.sendPlaybackProgress}
-                  />
 
                   {/* Compact KPI Overview Strip (Clean Typographic Metrics, Zero Pills) */}
                   <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">

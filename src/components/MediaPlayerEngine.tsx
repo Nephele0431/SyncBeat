@@ -16,6 +16,8 @@ import { CoverArt } from './CoverArt';
 
 interface MediaPlayerEngineProps {
   playback: PlaybackState;
+  compact?: boolean;
+  onExpandConsole?: () => void;
   onUpdatePlayback: (
     patch: Partial<{
       isPlaying: boolean;
@@ -31,6 +33,8 @@ interface MediaPlayerEngineProps {
 
 export function MediaPlayerEngine({
   playback,
+  compact = false,
+  onExpandConsole,
   onUpdatePlayback,
   onNext,
   onProgressSync,
@@ -121,10 +125,23 @@ export function MediaPlayerEngine({
   const progressPct = totalDuration > 0 ? Math.min(100, (localTime / totalDuration) * 100) : 0;
 
   return (
-    <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-      {/* Video Stage when playing Bilibili Video or Embed */}
+    <section
+      className={
+        compact && !track
+          ? 'hidden'
+          : 'rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden'
+      }
+    >
+      {/* Video Stage when playing Bilibili Video or Embed — kept mounted when compact so playback never stops */}
       {track && (isNativeVideo || showEmbedPlayer) && (
-        <div className="bg-slate-950 border-b border-slate-200 dark:border-slate-800 relative">
+        <div
+          className={
+            compact
+              ? 'h-0 overflow-hidden opacity-0 pointer-events-none'
+              : 'bg-slate-950 border-b border-slate-200 dark:border-slate-800 relative'
+          }
+          aria-hidden={compact}
+        >
           <div className="aspect-video max-h-[380px] w-full mx-auto flex items-center justify-center bg-black">
             {isNativeVideo && playback.resolvedStreamUrl ? (
               <video
@@ -175,8 +192,86 @@ export function MediaPlayerEngine({
         />
       )}
 
-      {/* Main Studio Transport Deck */}
-      <div className="p-5 sm:p-6">
+      {/* Compact Persistent Bar when browsing other tabs */}
+      {compact ? (
+        track ? (
+          <div className="px-4 py-2.5 flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3 min-w-0 flex-1">
+              <CoverArt
+                src={track.coverUrl}
+                alt={track.title}
+                source={track.source}
+                className="w-9 h-9 shrink-0"
+                roundedClass="rounded-md"
+              />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
+                    {track.title}
+                  </span>
+                  <span className="text-xs text-slate-500 dark:text-slate-400 truncate hidden sm:inline">
+                    · {track.artist}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 mt-1">
+                  <div className="flex-1 max-w-[220px] h-1 bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-rose-600 rounded-full"
+                      style={{ width: `${progressPct}%` }}
+                    />
+                  </div>
+                  <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
+                    {formatDuration(localTime)} / {formatDuration(totalDuration)}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => void onUpdatePlayback({ muted: !playback.muted })}
+                className="p-2 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 transition-colors"
+                aria-label={playback.muted ? '取消静音' : '静音'}
+              >
+                {playback.muted || playback.volume === 0 ? (
+                  <VolumeX className="w-4 h-4" />
+                ) : (
+                  <Volume2 className="w-4 h-4" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => void onUpdatePlayback({ isPlaying: !playback.isPlaying })}
+                className="flex items-center justify-center w-8 h-8 rounded-lg bg-rose-600 hover:bg-rose-700 text-white transition-colors"
+                aria-label={playback.isPlaying ? '暂停' : '播放'}
+              >
+                {playback.isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 ml-0.5" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => void onNext()}
+                className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                title="切下一首"
+                aria-label="切下一首"
+              >
+                <SkipForward className="w-3.5 h-3.5" />
+              </button>
+              {onExpandConsole && (
+                <button
+                  type="button"
+                  onClick={onExpandConsole}
+                  className="hidden sm:inline-flex px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+                >
+                  返回播控
+                </button>
+              )}
+            </div>
+          </div>
+        ) : null
+      ) : (
+        /* Main Studio Transport Deck */
+        <div className="p-5 sm:p-6">
         {!track ? (
           <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 py-4">
             <div className="flex items-center gap-4">
@@ -365,7 +460,8 @@ export function MediaPlayerEngine({
             )}
           </div>
         )}
-      </div>
+        </div>
+      )}
     </section>
   );
 }
