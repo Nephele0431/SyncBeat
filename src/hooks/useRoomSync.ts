@@ -12,6 +12,7 @@ import type {
   RequestRuleConfig,
   RoomState,
   SearchResultItem,
+  SearchSourceFilter,
   WsServerMessage,
 } from '../types';
 
@@ -252,7 +253,7 @@ export function useRoomSync(roomCode: string, role: ClientRole, deviceLabel?: st
   );
 
   const searchTracks = useCallback(
-    async (q: string, source: 'auto' | 'netease' | 'bilibili_video' | 'bilibili_audio' = 'auto') => {
+    async (q: string, source: SearchSourceFilter = 'auto') => {
       const res = await apiFetch<{ results: SearchResultItem[] }>(
         `/api/rooms/${encodeURIComponent(roomCode)}/search?q=${encodeURIComponent(q)}&source=${encodeURIComponent(source)}`,
       );
@@ -523,6 +524,84 @@ export function useRoomSync(roomCode: string, role: ClientRole, deviceLabel?: st
     return state;
   }, [apiFetch, roomCode]);
 
+  const loginQQMusicCookie = useCallback(
+    async (cookie: string) => {
+      const res = await apiFetch<{ ok: boolean; profile: AccountProfile; state: RoomState }>(
+        `/api/rooms/${encodeURIComponent(roomCode)}/accounts/qqmusic/cookie`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ cookie }),
+        },
+      );
+      setRoomState(res.state);
+      return res;
+    },
+    [apiFetch, roomCode],
+  );
+
+  const logoutQQMusic = useCallback(async () => {
+    const state = await apiFetch<RoomState>(
+      `/api/rooms/${encodeURIComponent(roomCode)}/accounts/qqmusic`,
+      { method: 'DELETE' },
+    );
+    setRoomState(state);
+    return state;
+  }, [apiFetch, roomCode]);
+
+  const loginKugouCookie = useCallback(
+    async (cookie: string) => {
+      const res = await apiFetch<{ ok: boolean; profile: AccountProfile; state: RoomState }>(
+        `/api/rooms/${encodeURIComponent(roomCode)}/accounts/kugou/cookie`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ cookie }),
+        },
+      );
+      setRoomState(res.state);
+      return res;
+    },
+    [apiFetch, roomCode],
+  );
+
+  const logoutKugou = useCallback(async () => {
+    const state = await apiFetch<RoomState>(
+      `/api/rooms/${encodeURIComponent(roomCode)}/accounts/kugou`,
+      { method: 'DELETE' },
+    );
+    setRoomState(state);
+    return state;
+  }, [apiFetch, roomCode]);
+
+  const saveFoliaConfig = useCallback(
+    async (cfg: {
+      enabled?: boolean;
+      baseUrl?: string;
+      token?: string;
+      clearToken?: boolean;
+      syncPlaybackToFolia?: boolean;
+    }) => {
+      const state = await apiFetch<RoomState>(
+        `/api/rooms/${encodeURIComponent(roomCode)}/folia/config`,
+        {
+          method: 'POST',
+          body: JSON.stringify(cfg),
+        },
+      );
+      setRoomState(state);
+      return state;
+    },
+    [apiFetch, roomCode],
+  );
+
+  const testFoliaConnection = useCallback(async () => {
+    const state = await apiFetch<RoomState>(
+      `/api/rooms/${encodeURIComponent(roomCode)}/folia/test`,
+      { method: 'POST' },
+    );
+    setRoomState(state);
+    return state;
+  }, [apiFetch, roomCode]);
+
   const exportConfig = useCallback(async () => {
     return apiFetch<PortableRoomConfig>(`/api/rooms/${encodeURIComponent(roomCode)}/export`);
   }, [apiFetch, roomCode]);
@@ -574,6 +653,12 @@ export function useRoomSync(roomCode: string, role: ClientRole, deviceLabel?: st
     pollNetEaseQr,
     loginNetEaseCookie,
     logoutNetEase,
+    loginQQMusicCookie,
+    logoutQQMusic,
+    loginKugouCookie,
+    logoutKugou,
+    saveFoliaConfig,
+    testFoliaConnection,
     exportConfig,
     importConfig,
   };

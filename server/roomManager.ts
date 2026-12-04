@@ -16,7 +16,18 @@ import type {
   SearchResultItem,
 } from '../src/types.ts';
 import { BilibiliLiveBridge } from './bilibiliLive.ts';
-import { parseDirectInputOrSearch, resolveTrackPlayback } from './mediaProviders.ts';
+import {
+  DEFAULT_FOLIA_BASE_URL,
+  checkFoliaStageConnection,
+  sendFoliaStageControl,
+  triggerFoliaStagePlay,
+  validateFoliaBaseUrl,
+} from './foliaBridge.ts';
+import {
+  type ProviderAuthContext,
+  parseDirectInputOrSearch,
+  resolveTrackPlayback,
+} from './mediaProviders.ts';
 
 const DATA_DIR = process.env.SYNCBEAT_DATA_DIR
   ? path.resolve(process.env.SYNCBEAT_DATA_DIR)
@@ -28,6 +39,9 @@ interface RoomSecrets {
   hostTokens: Set<string>;
   bilibiliCookie?: string;
   neteaseCookie?: string;
+  qqmusicCookie?: string;
+  kugouCookie?: string;
+  foliaToken?: string;
 }
 
 interface ActiveRoom {
@@ -49,6 +63,9 @@ interface PersistedRoomSnapshot {
   idleCustomized?: boolean;
   bilibiliRoomId: string;
   queue: MediaTrack[];
+  foliaBaseUrl?: string;
+  foliaEnabled?: boolean;
+  foliaSyncPlayback?: boolean;
 }
 
 function defaultIdlePlaylist(): MediaTrack[] {
@@ -214,6 +231,9 @@ export class RoomManager {
           idleCustomized: room.idleCustomized,
           bilibiliRoomId: room.state.liveBridge.bilibiliRoomId,
           queue: room.state.queue,
+          foliaBaseUrl: room.state.foliaBridge.baseUrl,
+          foliaEnabled: room.state.foliaBridge.enabled,
+          foliaSyncPlayback: room.state.foliaBridge.syncPlaybackToFolia,
         };
       }
       const payload = JSON.stringify(out, null, 2);
@@ -259,6 +279,15 @@ export class RoomManager {
       accounts: {
         bilibili: { ...emptyAccount },
         netease: { ...emptyAccount },
+        qqmusic: { ...emptyAccount },
+        kugou: { ...emptyAccount },
+      },
+      foliaBridge: {
+        enabled: Boolean(snap?.foliaEnabled),
+        connected: false,
+        baseUrl: snap?.foliaBaseUrl || DEFAULT_FOLIA_BASE_URL,
+        hasToken: false,
+        syncPlaybackToFolia: Boolean(snap?.foliaSyncPlayback),
       },
       liveBridge: {
         bilibiliRoomId: snap?.bilibiliRoomId || '',
@@ -269,7 +298,7 @@ export class RoomManager {
           id: `sys-${Date.now()}`,
           type: 'system',
           username: '系统',
-          content: `房间 ${roomCode} 已就绪，支持网易云音乐、B站视频与音频多端同步点歌`,
+          content: `房间 ${roomCode} 已就绪，支持网易云、QQ音乐、酷狗、B站与 Folia 多音源同步点歌`,
           timestamp: Date.now(),
         },
       ],
@@ -326,11 +355,20 @@ export class RoomManager {
     return room.state;
   }
 
-  getRoomCookies(rawCode: string): { bilibili?: string; netease?: string } {
+  getProviderAuthContext(rawCode: string): ProviderAuthContext {
     const room = this.getOrCreateRoom(rawCode);
     return {
       bilibili: room.secrets.bilibiliCookie,
       netease: room.secrets.neteaseCookie,
+      qqmusic: room.secrets.qqmusicCookie,
+      kugou: room.secrets.kugouCookie,
+      folia: room.state.foliaBridge.enabled
+        ? {
+            enabled: true,
+            baseUrl: room.state.foliaBridge.baseUrl,
+            token: room.secrets.foliaToken,
+          }
+        : undefined,
     };
   }
 
@@ -490,6 +528,121 @@ export class RoomManager {
     return room.state;
   }
 
+  setQQMusicSession(rawCode: string, cookieString: string, profile: AccountProfile): RoomState {
+    const room = this.getOrCreateRoom(rawCode);
+    room.secrets.qqmusicCookie = cookieString;
+    room.state.accounts.qqmusic = profile;
+    this.pushDanmakuEvent(room, {
+      id: `acc-${crypto.randomUUID()}`,
+      type: 'system',
+      username: '账号中心',
+      content: `QQ音乐账号已绑定：${profile.nickname}（${profile.vipLabel || '已验证'}）`,
+      timestamp: Date.now(),
+    });
+    this.broadcastRoomState(room);
+    return room.state;
+  }
+
+  clearQQMusicSession(rawCode: string): RoomState {
+    const room = this.getOrCreateRoom(rawCode);
+    room.secrets.qqmusicCookie = undefined;
+    room.state.accounts.qqmusic = { loggedIn: false };
+    this.broadcastRoomState(room);
+    return room.state;
+  }
+
+  setKugouSession(rawCode: string, cookieString: string, profile: AccountProfile): RoomState {
+    const room = this.getOrCreateRoom(rawCode);
+    room.secrets.kugouCookie = cookieString;
+    room.state.accounts.kugou = profile;
+    this.pushDanmakuEvent(room, {
+      id: `acc-${crypto.randomUUID()}`,
+      type: 'system',
+      username: '账号中心',
+      content: `酷狗音乐账号已绑定：${profile.nickname}（${profile.vipLabel || '已验证'}）`,
+      timestamp: Date.now(),
+    });
+    this.broadcastRoomState(room);
+    return room.state;
+  }
+
+  clearKugouSession(rawCode: string): RoomState {
+    const room = this.getOrCreateRoom(rawCode);
+    room.secrets.kugouCookie = undefined;
+    room.state.accounts.kugou = { loggedIn: false };
+    this.broadcastRoomState(room);
+    return room.state;
+  }
+
+  async configureFoliaBridge(
+    rawCode: string,
+    cfg: {
+      enabled?: boolean;
+      baseUrl?: string;
+      token?: string;
+      clearToken?: boolean;
+      syncPlaybackToFolia?: boolean;
+    },
+  ): Promise<RoomState> {
+    const room = this.getOrCreateRoom(rawCode);
+    const nextBaseUrl = cfg.baseUrl !== undefined ? cfg.baseUrl : room.state.foliaBridge.baseUrl;
+    const validated = validateFoliaBaseUrl(nextBaseUrl);
+    if (!validated.ok || !validated.url) {
+      throw new Error(validated.error || 'Folia Stage 地址无效');
+    }
+
+    if (cfg.clearToken) {
+      room.secrets.foliaToken = undefined;
+    } else if (typeof cfg.token === 'string' && cfg.token.trim()) {
+      room.secrets.foliaToken = cfg.token.trim().slice(0, 512);
+    }
+
+    const enabled = typeof cfg.enabled === 'boolean' ? cfg.enabled : room.state.foliaBridge.enabled;
+    const syncPlayback =
+      typeof cfg.syncPlaybackToFolia === 'boolean'
+        ? cfg.syncPlaybackToFolia
+        : room.state.foliaBridge.syncPlaybackToFolia;
+
+    room.state.foliaBridge = {
+      ...room.state.foliaBridge,
+      enabled,
+      baseUrl: validated.url,
+      hasToken: Boolean(room.secrets.foliaToken),
+      syncPlaybackToFolia: syncPlayback,
+    };
+
+    if (enabled) {
+      const check = await checkFoliaStageConnection(validated.url, room.secrets.foliaToken);
+      room.state.foliaBridge.connected = check.connected;
+      room.state.foliaBridge.currentFoliaTitle = check.currentFoliaTitle;
+      room.state.foliaBridge.statusMessage = check.statusMessage;
+    } else {
+      room.state.foliaBridge.connected = false;
+      room.state.foliaBridge.currentFoliaTitle = undefined;
+      room.state.foliaBridge.statusMessage = 'Folia Stage 联动已停用';
+    }
+
+    this.schedulePersist();
+    this.broadcastRoomState(room);
+    return room.state;
+  }
+
+  async testFoliaBridge(rawCode: string): Promise<RoomState> {
+    const room = this.getOrCreateRoom(rawCode);
+    const check = await checkFoliaStageConnection(
+      room.state.foliaBridge.baseUrl,
+      room.secrets.foliaToken,
+    );
+    room.state.foliaBridge = {
+      ...room.state.foliaBridge,
+      connected: check.connected,
+      currentFoliaTitle: check.currentFoliaTitle,
+      statusMessage: check.statusMessage,
+    };
+    this.broadcastRoomState(room);
+    return room.state;
+  }
+
   async connectBilibiliLive(rawCode: string, bilibiliRoomId: string): Promise<RoomState> {
     const room = this.getOrCreateRoom(rawCode);
     const status = await room.liveBridge.connect(
@@ -586,6 +739,7 @@ export class RoomManager {
     const track: MediaTrack = {
       id: crypto.randomUUID(),
       sourceId: item.sourceId,
+      extraId: item.extraId,
       bvid: item.bvid,
       cid: item.cid,
       source: item.source,
@@ -682,19 +836,35 @@ export class RoomManager {
   }
 
   private async activateTrack(room: ActiveRoom, track: MediaTrack): Promise<void> {
+    const authCtx = this.getProviderAuthContext(room.state.roomCode);
     const resolved = await resolveTrackPlayback(
       track,
       room.state.playback.preferVideoMode,
       room.state.rules.autoVipFallback,
-      {
-        bilibili: room.secrets.bilibiliCookie,
-        netease: room.secrets.neteaseCookie,
-      },
+      authCtx,
     );
 
     if (resolved.fallbackBvid) {
       track.isVipFallback = true;
       track.fallbackNote = `自动匹配 B站 ${resolved.fallbackBvid}`;
+    }
+
+    // Optional Folia Stage dual-screen lyrics/playback mirror for non-Folia sources
+    if (
+      room.state.foliaBridge.enabled &&
+      room.state.foliaBridge.syncPlaybackToFolia &&
+      track.source !== 'folia'
+    ) {
+      void triggerFoliaStagePlay(
+        track,
+        room.state.foliaBridge.baseUrl,
+        room.secrets.foliaToken,
+      )
+        .then((syncRes) => {
+          room.state.foliaBridge.connected = syncRes.ok;
+          room.state.foliaBridge.statusMessage = syncRes.message;
+        })
+        .catch(() => {});
     }
 
     room.state.playback = {
@@ -727,6 +897,9 @@ export class RoomManager {
     const modeChanged =
       typeof patch.preferVideoMode === 'boolean' &&
       patch.preferVideoMode !== room.state.playback.preferVideoMode;
+    const playStateChanged =
+      typeof patch.isPlaying === 'boolean' &&
+      patch.isPlaying !== room.state.playback.isPlaying;
 
     room.state.playback = {
       ...room.state.playback,
@@ -750,15 +923,26 @@ export class RoomManager {
         room.state.playback.currentTrack,
         room.state.playback.preferVideoMode,
         room.state.rules.autoVipFallback,
-        {
-          bilibili: room.secrets.bilibiliCookie,
-          netease: room.secrets.neteaseCookie,
-        },
+        this.getProviderAuthContext(room.state.roomCode),
       );
       room.state.playback.resolvedStreamUrl = resolved.streamUrl;
       room.state.playback.resolvedMediaKind = resolved.mediaKind;
       room.state.playback.resolvedEmbedUrl = resolved.embedUrl;
       room.state.playback.streamWarning = resolved.warning;
+    }
+
+    // Mirror play/pause to Folia Stage when active
+    if (
+      playStateChanged &&
+      room.state.foliaBridge.enabled &&
+      (room.state.foliaBridge.syncPlaybackToFolia ||
+        room.state.playback.currentTrack?.source === 'folia')
+    ) {
+      void sendFoliaStageControl(
+        room.state.playback.isPlaying ? 'play' : 'pause',
+        room.state.foliaBridge.baseUrl,
+        room.secrets.foliaToken,
+      ).catch(() => {});
     }
 
     this.broadcast(room, { type: 'playback:update', payload: room.state.playback });
@@ -828,6 +1012,7 @@ export class RoomManager {
     const track: MediaTrack = {
       id: `idle-${crypto.randomUUID()}`,
       sourceId: item.sourceId,
+      extraId: item.extraId,
       bvid: item.bvid,
       cid: item.cid,
       source: item.source,
@@ -873,12 +1058,16 @@ export class RoomManager {
       .map((t, index) => ({
         id: typeof t.id === 'string' && t.id.trim() ? t.id : `idle-${Date.now()}-${index}`,
         sourceId: String(t.sourceId),
+        extraId: typeof t.extraId === 'string' ? t.extraId : undefined,
         bvid: typeof t.bvid === 'string' ? t.bvid : undefined,
         cid: typeof t.cid === 'number' ? t.cid : undefined,
         source:
           t.source === 'netease' ||
+          t.source === 'qqmusic' ||
+          t.source === 'kugou' ||
           t.source === 'bilibili_video' ||
           t.source === 'bilibili_audio' ||
+          t.source === 'folia' ||
           t.source === 'direct'
             ? t.source
             : 'netease',
@@ -954,7 +1143,7 @@ export class RoomManager {
     const rules = room.state.rules;
     const prefix = rules.commandPrefix.trim() || '点歌';
 
-    // 1. Song Request command: 点歌 [网易云|B站] <关键词/BV号/链接>
+    // 1. Song Request command: 点歌 [网易云|QQ|酷狗|B站|Folia] <关键词/BV号/链接>
     if (content.startsWith(prefix)) {
       let query = content.slice(prefix.length).trim();
       let preferredSource = rules.defaultSource;
@@ -962,13 +1151,22 @@ export class RoomManager {
       if (query.startsWith('网易云') || query.toLowerCase().startsWith('wy')) {
         preferredSource = 'netease';
         query = query.replace(/^(网易云|wy)/i, '').trim();
+      } else if (/^(qq音乐|qq)\s*/i.test(query)) {
+        preferredSource = 'qqmusic';
+        query = query.replace(/^(qq音乐|qq)/i, '').trim();
+      } else if (/^(酷狗音乐|酷狗|kugou|kg)\s*/i.test(query)) {
+        preferredSource = 'kugou';
+        query = query.replace(/^(酷狗音乐|酷狗|kugou|kg)/i, '').trim();
+      } else if (/^folia\s*/i.test(query)) {
+        preferredSource = 'folia';
+        query = query.replace(/^folia/i, '').trim();
       } else if (query.startsWith('B站') || query.startsWith('b站') || query.toLowerCase().startsWith('bili')) {
         preferredSource = 'bilibili_video';
         query = query.replace(/^(B站|b站|bili)/i, '').trim();
       }
 
       if (!query) {
-        const note = `用法：${prefix} 歌名 / BV号 / 网易云链接`;
+        const note = `用法：${prefix} 歌名 / BV号 / QQ或网易云链接`;
         this.pushDanmakuEvent(room, {
           id: `dm-${crypto.randomUUID()}`,
           type: 'command',
@@ -983,10 +1181,11 @@ export class RoomManager {
         return { handled: true, resultNote: note };
       }
 
-      const results = await parseDirectInputOrSearch(query, preferredSource, {
-        bilibili: room.secrets.bilibiliCookie,
-        netease: room.secrets.neteaseCookie,
-      });
+      const results = await parseDirectInputOrSearch(
+        query,
+        preferredSource,
+        this.getProviderAuthContext(room.state.roomCode),
+      );
 
       if (results.length === 0) {
         const note = `未搜索到「${query}」相关音源`;

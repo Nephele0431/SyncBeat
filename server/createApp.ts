@@ -4,7 +4,13 @@ import { Readable } from 'node:stream';
 import express from 'express';
 import QRCode from 'qrcode';
 import { WebSocketServer } from 'ws';
-import type { ClientRole, GuardLevel, MediaTrack, SearchResultItem } from '../src/types.ts';
+import type {
+  ClientRole,
+  GuardLevel,
+  MediaTrack,
+  SearchResultItem,
+  SearchSourceFilter,
+} from '../src/types.ts';
 import {
   generateBiliQrLogin,
   generateNetEaseQrLogin,
@@ -13,7 +19,9 @@ import {
   pollBiliQrLogin,
   pollNetEaseQrLogin,
   verifyBilibiliCookie,
+  verifyKugouCookie,
   verifyNetEaseCookie,
+  verifyQQMusicCookie,
 } from './mediaProviders.ts';
 import { RoomManager, sanitizeRoomCode } from './roomManager.ts';
 import {
@@ -145,8 +153,13 @@ export function createSyncBeatApp(): SyncBeatAppBundle {
     const code = sanitizeRoomCode(req.params.roomCode);
     const q = String(req.query.q || '').trim();
     const sourceRaw = String(req.query.source || 'auto');
-    const source =
-      sourceRaw === 'netease' || sourceRaw === 'bilibili_video' || sourceRaw === 'bilibili_audio'
+    const source: SearchSourceFilter =
+      sourceRaw === 'netease' ||
+      sourceRaw === 'qqmusic' ||
+      sourceRaw === 'kugou' ||
+      sourceRaw === 'bilibili_video' ||
+      sourceRaw === 'bilibili_audio' ||
+      sourceRaw === 'folia'
         ? sourceRaw
         : 'auto';
 
@@ -155,8 +168,8 @@ export function createSyncBeatApp(): SyncBeatAppBundle {
       return;
     }
     try {
-      const cookies = roomManager.getRoomCookies(code);
-      const results = await parseDirectInputOrSearch(q, source, cookies);
+      const authCtx = roomManager.getProviderAuthContext(code);
+      const results = await parseDirectInputOrSearch(q, source, authCtx);
       res.json({ results });
     } catch (err) {
       res.status(502).json({
@@ -492,6 +505,88 @@ export function createSyncBeatApp(): SyncBeatAppBundle {
     res.json(state);
   });
 
+  // QQ Music Cookie Bind / Clear
+  app.post('/api/rooms/:roomCode/accounts/qqmusic/cookie', async (req, res) => {
+    const code = requireHost(req, res);
+    if (!code) return;
+    const rawCookie = String(req.body?.cookie || '').trim();
+    if (!rawCookie) {
+      res.status(400).json({ error: '请输入 QQ 音乐 Cookie（需包含 uin 与 qm_keyst / qqmusic_key）' });
+      return;
+    }
+    try {
+      const profile = await verifyQQMusicCookie(rawCookie);
+      const state = roomManager.setQQMusicSession(code, rawCookie, profile);
+      res.json({ ok: true, profile, state });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'QQ音乐凭证验证失败' });
+    }
+  });
+
+  app.delete('/api/rooms/:roomCode/accounts/qqmusic', (req, res) => {
+    const code = requireHost(req, res);
+    if (!code) return;
+    const state = roomManager.clearQQMusicSession(code);
+    res.json(state);
+  });
+
+  // Kugou Music Cookie Bind / Clear
+  app.post('/api/rooms/:roomCode/accounts/kugou/cookie', async (req, res) => {
+    const code = requireHost(req, res);
+    if (!code) return;
+    const rawCookie = String(req.body?.cookie || '').trim();
+    if (!rawCookie) {
+      res.status(400).json({ error: '请输入酷狗音乐 Cookie（如 kg_mid / token）' });
+      return;
+    }
+    try {
+      const profile = await verifyKugouCookie(rawCookie);
+      const state = roomManager.setKugouSession(code, rawCookie, profile);
+      res.json({ ok: true, profile, state });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : '酷狗音乐凭证验证失败' });
+    }
+  });
+
+  app.delete('/api/rooms/:roomCode/accounts/kugou', (req, res) => {
+    const code = requireHost(req, res);
+    if (!code) return;
+    const state = roomManager.clearKugouSession(code);
+    res.json(state);
+  });
+
+  // Folia Stage Local API Config & Health Test (Loopback-only)
+  app.post('/api/rooms/:roomCode/folia/config', async (req, res) => {
+    const code = requireHost(req, res);
+    if (!code) return;
+    try {
+      const state = await roomManager.configureFoliaBridge(code, {
+        enabled: typeof req.body?.enabled === 'boolean' ? req.body.enabled : undefined,
+        baseUrl: typeof req.body?.baseUrl === 'string' ? req.body.baseUrl : undefined,
+        token: typeof req.body?.token === 'string' ? req.body.token : undefined,
+        clearToken: Boolean(req.body?.clearToken),
+        syncPlaybackToFolia:
+          typeof req.body?.syncPlaybackToFolia === 'boolean'
+            ? req.body.syncPlaybackToFolia
+            : undefined,
+      });
+      res.json(state);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : '保存 Folia 配置失败' });
+    }
+  });
+
+  app.post('/api/rooms/:roomCode/folia/test', async (req, res) => {
+    const code = requireHost(req, res);
+    if (!code) return;
+    try {
+      const state = await roomManager.testFoliaBridge(code);
+      res.json(state);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : '检测 Folia 连接失败' });
+    }
+  });
+
   // ==========================================
   // SSRF-Safe Media & Cover Proxy
   // ==========================================
@@ -547,6 +642,20 @@ export function createSyncBeatApp(): SyncBeatAppBundle {
     nodeStream.pipe(res);
   }
 
+  function getUpstreamReferer(hostname: string): string {
+    const h = hostname.toLowerCase();
+    if (h.includes('hdslb') || h.includes('bilivideo') || h.includes('bili') || h.includes('akamaized')) {
+      return 'https://www.bilibili.com/';
+    }
+    if (h.includes('qq.com') || h.includes('gtimg.cn')) {
+      return 'https://y.qq.com/';
+    }
+    if (h.includes('kugou.') || h.includes('kgimg.com')) {
+      return 'https://www.kugou.com/';
+    }
+    return 'https://music.163.com/';
+  }
+
   app.get('/api/proxy/image', async (req, res) => {
     const rawUrl = String(req.query.url || '');
     const check = isAllowedProxyUrl(rawUrl);
@@ -561,14 +670,13 @@ export function createSyncBeatApp(): SyncBeatAppBundle {
       }
     });
     try {
-      const isBili = check.url.hostname.includes('hdslb') || check.url.hostname.includes('bili');
       const upstream = await fetchWithConnectTimeout(
         check.url.toString(),
         {
           headers: {
             'User-Agent':
               'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-            Referer: isBili ? 'https://www.bilibili.com/' : 'https://music.163.com/',
+            Referer: getUpstreamReferer(check.url.hostname),
           },
           redirect: 'manual',
         },
@@ -609,14 +717,10 @@ export function createSyncBeatApp(): SyncBeatAppBundle {
       }
     });
     try {
-      const isBili =
-        check.url.hostname.includes('bilivideo') ||
-        check.url.hostname.includes('bili') ||
-        check.url.hostname.includes('akamaized');
       const reqHeaders: Record<string, string> = {
         'User-Agent':
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-        Referer: isBili ? 'https://www.bilibili.com/' : 'https://music.163.com/',
+        Referer: getUpstreamReferer(check.url.hostname),
       };
       if (req.headers.range) {
         reqHeaders.Range = String(req.headers.range);

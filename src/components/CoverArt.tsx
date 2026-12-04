@@ -28,7 +28,13 @@ export function CoverArt({
       ? 'from-sky-900 via-slate-800 to-slate-900 text-sky-300'
       : source === 'netease'
         ? 'from-rose-950 via-slate-900 to-slate-950 text-rose-300'
-        : 'from-slate-800 via-slate-900 to-slate-950 text-slate-300';
+        : source === 'qqmusic'
+          ? 'from-emerald-950 via-slate-900 to-slate-950 text-emerald-300'
+          : source === 'kugou'
+            ? 'from-blue-950 via-slate-900 to-slate-950 text-blue-300'
+            : source === 'folia'
+              ? 'from-violet-950 via-slate-900 to-slate-950 text-violet-300'
+              : 'from-slate-800 via-slate-900 to-slate-950 text-slate-300';
 
   if (!validSrc) {
     return (

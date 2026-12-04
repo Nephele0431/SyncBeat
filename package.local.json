@@ -1,7 +1,7 @@
 {
   "name": "syncbeat-live",
   "version": "1.0.0",
-  "description": "音律直播台 · SyncBeat Live — 独立桌面客户端，融合网易云与B站音视频、账号登录、系统托盘后台播放、全局快捷键与OBS透明组件",
+  "description": "音律直播台 · SyncBeat Live — 独立桌面客户端，融合网易云、QQ音乐、酷狗音乐、B站音视频与Folia联动、账号登录、系统托盘后台播放、全局快捷键与OBS透明组件",
   "main": "electron/main.cjs",
   "syncbeatUpdater": {
     "githubRepo": "",
@@ -10,8 +10,8 @@
   },
   "scripts": {
     "desktop": "electron .",
-    "build:exe": "electron-builder --win portable",
-    "build:win": "electron-builder --win portable nsis",
+    "build:exe": "electron-builder --win nsis",
+    "build:win": "electron-builder --win nsis",
     "build:mac": "electron-builder --mac dmg"
   },
   "devDependencies": {
@@ -45,17 +45,10 @@
     "win": {
       "target": [
         {
-          "target": "portable",
-          "arch": ["x64"]
-        },
-        {
           "target": "nsis",
           "arch": ["x64"]
         }
       ]
-    },
-    "portable": {
-      "artifactName": "SyncBeat-Live-Portable.exe"
     },
     "nsis": {
       "oneClick": false,

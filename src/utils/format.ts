@@ -16,10 +16,16 @@ export function formatSourceLabel(source: MediaSource): string {
   switch (source) {
     case 'netease':
       return '网易云音乐';
+    case 'qqmusic':
+      return 'QQ音乐';
+    case 'kugou':
+      return '酷狗音乐';
     case 'bilibili_video':
       return 'B站视频';
     case 'bilibili_audio':
       return 'B站音频';
+    case 'folia':
+      return 'Folia 舞台';
     case 'direct':
       return '自定义直链';
   }

@@ -281,7 +281,7 @@ export function MediaPlayerEngine({
                   当前暂无播放曲目
                 </h2>
                 <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-                  在搜索栏点播网易云或 B 站音视频，或点击右侧按钮启动空闲歌单。
+                  在聚合点歌库点播网易云、QQ音乐、酷狗、B站或 Folia 曲目，或点击右侧按钮启动空闲歌单。
                 </p>
               </div>
             </div>

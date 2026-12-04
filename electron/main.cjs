@@ -88,30 +88,13 @@ let updateState = {
   checkedAt: 0,
 };
 
-function ensureWritableDir(dir) {
-  fs.mkdirSync(dir, { recursive: true });
-  const probe = path.join(dir, '.write-probe');
-  fs.writeFileSync(probe, 'ok', 'utf8');
-  fs.unlinkSync(probe);
-  return dir;
-}
-
-function resolvePortableDataDir() {
-  // Portable Windows exe exposes PORTABLE_EXECUTABLE_DIR; fall back gracefully if folder is read-only
-  const portableBase = process.env.PORTABLE_EXECUTABLE_DIR;
-  if (portableBase) {
-    try {
-      return ensureWritableDir(path.join(portableBase, 'syncbeat-data'));
-    } catch {
-      // fall through to userData when portable exe is in a read-only location
-    }
-  }
+function resolveAppDataDir() {
   const userDir = path.join(app.getPath('userData'), 'syncbeat-data');
   fs.mkdirSync(userDir, { recursive: true });
   return userDir;
 }
 
-const dataDir = resolvePortableDataDir();
+const dataDir = resolveAppDataDir();
 const skinModsDir = path.join(dataDir, 'skin-mods');
 fs.mkdirSync(skinModsDir, { recursive: true });
 const prefsPath = path.join(dataDir, 'desktop-prefs.json');
@@ -396,7 +379,7 @@ function updateTrayMenu() {
       },
     },
     {
-      label: '打开便携数据目录',
+      label: '打开本地数据目录',
       click: () => void shell.openPath(dataDir),
     },
     {

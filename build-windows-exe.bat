@@ -7,8 +7,7 @@ echo ==================================================
 echo   音律直播台 · SyncBeat Live 独立桌面客户端打包
 echo ==================================================
 echo   生成目标：
-echo     - release\SyncBeat-Live-Portable.exe (免安装便携单文件)
-echo     - release\SyncBeat-Live-Setup.exe    (标准安装版)
+echo     - release\SyncBeat-Live-Setup.exe    (Windows 标准安装版)
 echo.
 
 where node >nul 2>nul
@@ -72,7 +71,7 @@ if not exist "release" mkdir "release"
 copy /y ".desktop-build\release\*.exe" "release\" >nul
 
 echo.
-echo [完成] 独立桌面客户端已生成至 release\ 目录！
-echo        双击 SyncBeat-Live-Portable.exe 即可直接运行（无需浏览器，无需 Node.js）。
+echo [完成] 独立桌面客户端安装包已生成至 release\ 目录！
+echo        运行 SyncBeat-Live-Setup.exe 完成安装即可使用（无需浏览器，无需 Node.js）。
 explorer release
 pause

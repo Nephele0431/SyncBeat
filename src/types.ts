@@ -1,4 +1,20 @@
-export type MediaSource = 'netease' | 'bilibili_video' | 'bilibili_audio' | 'direct';
+export type MediaSource =
+  | 'netease'
+  | 'qqmusic'
+  | 'kugou'
+  | 'bilibili_video'
+  | 'bilibili_audio'
+  | 'folia'
+  | 'direct';
+
+export type SearchSourceFilter =
+  | 'auto'
+  | 'netease'
+  | 'qqmusic'
+  | 'kugou'
+  | 'bilibili_video'
+  | 'bilibili_audio'
+  | 'folia';
 
 export type MediaKind = 'audio' | 'video';
 
@@ -39,7 +55,8 @@ export type GuardLevel = 0 | 1 | 2 | 3; // 0: 普通观众, 3: 舰长, 2: 提督
 
 export interface MediaTrack {
   id: string; // Unique queue item id
-  sourceId: string; // NetEase song id, BV id, au id, or URL
+  sourceId: string; // NetEase song id, QQ songmid, Kugou hash, BV id, au id, Folia id, or URL
+  extraId?: string; // Optional secondary id (e.g. Kugou album_id, QQ albumMid, Folia source key)
   bvid?: string;
   cid?: number;
   source: MediaSource;
@@ -63,6 +80,7 @@ export interface MediaTrack {
 
 export interface SearchResultItem {
   sourceId: string;
+  extraId?: string;
   bvid?: string;
   cid?: number;
   source: MediaSource;
@@ -97,8 +115,8 @@ export interface RequestRuleConfig {
   skipCommand: string; // e.g. "切歌"
   withdrawCommand: string; // e.g. "撤回"
   pinCommand: string; // e.g. "置顶"
-  defaultSource: 'auto' | 'netease' | 'bilibili_video' | 'bilibili_audio';
-  autoVipFallback: boolean; // Automatically match Bilibili rendition if NetEase is VIP
+  defaultSource: SearchSourceFilter;
+  autoVipFallback: boolean; // Automatically match Bilibili rendition if VIP restricted
   allowAudienceWebRequest: boolean;
   allowVideoRequests: boolean;
   maxQueueSize: number;
@@ -120,6 +138,17 @@ export interface AccountProfile {
   avatarUrl?: string;
   vipLabel?: string;
   updatedAt?: number;
+}
+
+export interface FoliaBridgeStatus {
+  enabled: boolean;
+  connected: boolean;
+  baseUrl: string;
+  hasToken: boolean;
+  syncPlaybackToFolia: boolean;
+  statusMessage?: string;
+  currentFoliaTitle?: string;
+  lastCheckedAt?: number;
 }
 
 export interface LiveBridgeStatus {
@@ -176,7 +205,10 @@ export interface RoomState {
   accounts: {
     bilibili: AccountProfile;
     netease: AccountProfile;
+    qqmusic: AccountProfile;
+    kugou: AccountProfile;
   };
+  foliaBridge: FoliaBridgeStatus;
   liveBridge: LiveBridgeStatus;
   danmakuLog: DanmakuEventItem[];
   devices: ConnectedDevice[];

@@ -1,7 +1,7 @@
 import { CheckCircle2, Music2, Plus, Search } from 'lucide-react';
 import { useState } from 'react';
 import { useRoomSync } from '../hooks/useRoomSync';
-import type { SearchResultItem } from '../types';
+import type { SearchResultItem, SearchSourceFilter } from '../types';
 import { formatDuration, formatPlayCount, formatSourceLabel } from '../utils/format';
 import { CoverArt } from './CoverArt';
 
@@ -13,7 +13,7 @@ export function AudienceRequestView({ roomCode }: AudienceRequestViewProps) {
   const sync = useRoomSync(roomCode, 'request', '观众点歌页');
   const [nickname, setNickname] = useState('直播间观众');
   const [query, setQuery] = useState('');
-  const [source, setSource] = useState<'auto' | 'netease' | 'bilibili_video'>('auto');
+  const [source, setSource] = useState<SearchSourceFilter>('auto');
   const [results, setResults] = useState<SearchResultItem[]>([]);
   const [searching, setSearching] = useState(false);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
@@ -64,7 +64,7 @@ export function AudienceRequestView({ roomCode }: AudienceRequestViewProps) {
               {state?.roomName || `直播间 ${roomCode}`} · 观众自助点歌
             </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              支持网易云音乐、B站视频 BV 号及 B站音频 · 房间号 {roomCode}
+              支持网易云、QQ音乐、酷狗、B站音视频 · 房间号 {roomCode}
             </p>
           </div>
           <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
@@ -116,19 +116,21 @@ export function AudienceRequestView({ roomCode }: AudienceRequestViewProps) {
               <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
                 选择音源平台
               </label>
-              <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800">
+              <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800">
                 {(
                   [
                     ['auto', '智能聚合'],
-                    ['netease', '网易云音乐'],
-                    ['bilibili_video', 'B站视频 / BV号'],
-                  ] as const
+                    ['netease', '网易云'],
+                    ['qqmusic', 'QQ音乐'],
+                    ['kugou', '酷狗'],
+                    ['bilibili_video', 'B站 / BV号'],
+                  ] as Array<[SearchSourceFilter, string]>
                 ).map(([key, label]) => (
                   <button
                     key={key}
                     type="button"
                     onClick={() => setSource(key)}
-                    className={`flex-1 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                    className={`flex-1 min-w-[68px] py-1.5 px-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
                       source === key
                         ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
                         : 'text-slate-600 dark:text-slate-400'

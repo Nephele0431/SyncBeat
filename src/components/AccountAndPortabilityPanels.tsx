@@ -11,10 +11,12 @@ import {
   LogOut,
   Monitor,
   QrCode,
+  Radio,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
   Smartphone,
+  Sparkles,
   Tv,
   Upload,
 } from 'lucide-react';
@@ -40,6 +42,18 @@ interface AccountsPanelProps {
   }>;
   onLoginNetEaseCookie: (cookie: string) => Promise<unknown>;
   onLogoutNetEase: () => Promise<unknown>;
+  onLoginQQCookie: (cookie: string) => Promise<unknown>;
+  onLogoutQQ: () => Promise<unknown>;
+  onLoginKugouCookie: (cookie: string) => Promise<unknown>;
+  onLogoutKugou: () => Promise<unknown>;
+  onSaveFoliaConfig: (cfg: {
+    enabled?: boolean;
+    baseUrl?: string;
+    token?: string;
+    clearToken?: boolean;
+    syncPlaybackToFolia?: boolean;
+  }) => Promise<unknown>;
+  onTestFolia: () => Promise<unknown>;
   onNotify: (msg: string) => void;
 }
 
@@ -53,6 +67,12 @@ export function AccountsPanel({
   onPollNetEaseQr,
   onLoginNetEaseCookie,
   onLogoutNetEase,
+  onLoginQQCookie,
+  onLogoutQQ,
+  onLoginKugouCookie,
+  onLogoutKugou,
+  onSaveFoliaConfig,
+  onTestFolia,
   onNotify,
 }: AccountsPanelProps) {
   const [qrState, setQrState] = useState<{
@@ -73,9 +93,18 @@ export function AccountsPanel({
 
   const [biliCookieInput, setBiliCookieInput] = useState('');
   const [neteaseCookieInput, setNeteaseCookieInput] = useState('');
-  const [submitting, setSubmitting] = useState<'bili' | 'netease' | null>(null);
+  const [qqCookieInput, setQqCookieInput] = useState('');
+  const [kugouCookieInput, setKugouCookieInput] = useState('');
+  const [foliaUrlDraft, setFoliaUrlDraft] = useState(roomState.foliaBridge.baseUrl);
+  const [foliaTokenDraft, setFoliaTokenDraft] = useState('');
+  const [foliaBusy, setFoliaBusy] = useState(false);
+  const [submitting, setSubmitting] = useState<'bili' | 'netease' | 'qq' | 'kugou' | null>(null);
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const neteasePollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  useEffect(() => {
+    setFoliaUrlDraft(roomState.foliaBridge.baseUrl);
+  }, [roomState.foliaBridge.baseUrl]);
 
   const stopPolling = () => {
     if (pollTimerRef.current) {
@@ -213,7 +242,56 @@ export function AccountsPanel({
     }
   };
 
-  const { bilibili, netease } = roomState.accounts;
+  const handleQQCookieSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!qqCookieInput.trim()) return;
+    setSubmitting('qq');
+    try {
+      await onLoginQQCookie(qqCookieInput);
+      setQqCookieInput('');
+      onNotify('QQ音乐 Cookie 验证通过，已绑定至当前房间服务端会话');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'QQ音乐凭证验证失败');
+    } finally {
+      setSubmitting(null);
+    }
+  };
+
+  const handleKugouCookieSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!kugouCookieInput.trim()) return;
+    setSubmitting('kugou');
+    try {
+      await onLoginKugouCookie(kugouCookieInput);
+      setKugouCookieInput('');
+      onNotify('酷狗音乐 Cookie 验证通过，已绑定至当前房间服务端会话');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '酷狗音乐凭证验证失败');
+    } finally {
+      setSubmitting(null);
+    }
+  };
+
+  const handleSaveFolia = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFoliaBusy(true);
+    try {
+      await onSaveFoliaConfig({
+        enabled: true,
+        baseUrl: foliaUrlDraft.trim(),
+        ...(foliaTokenDraft.trim() ? { token: foliaTokenDraft.trim() } : {}),
+      });
+      setFoliaTokenDraft('');
+      onNotify('Folia Stage 配置已保存并完成连接检测');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '保存 Folia 配置失败');
+    } finally {
+      setFoliaBusy(false);
+    }
+  };
+
+  const { bilibili, netease, qqmusic, kugou } = roomState.accounts;
+  const folia = roomState.foliaBridge;
 
   return (
     <div className="space-y-6">
@@ -221,10 +299,10 @@ export function AccountsPanel({
         <ShieldCheck className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
         <div className="text-sm text-slate-600 dark:text-slate-300 space-y-1">
           <p className="font-medium text-slate-900 dark:text-slate-100">
-            可选登录机制：游客模式可直接使用，登录后解锁更高音质与权限
+            多音源可选登录与本地联动：免登录即搜即播，绑定账号或联动 Folia 进一步解锁曲库
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-            支持零登录游客直连点歌；登录 B站账号后可解锁高清视频/高码率音频流及完整弹幕用户名显示；绑定网易云凭证后可改善曲库解析。所有登录凭证仅驻留在服务端房间内存中，绝不下发至观众端或包含在导出配置文件中。
+            支持零登录直连搜索网易云、QQ音乐、酷狗与 B站，VIP 曲目自动匹配 B站替补音源；可选绑定各平台凭证或接入本机 Folia Stage API。所有凭证与令牌仅驻留于服务端内存中，绝不下发至观众端或写入导出文件。
           </p>
         </div>
       </div>
@@ -450,6 +528,270 @@ export function AccountsPanel({
           )}
         </section>
       </div>
+
+      {/* QQ Music & Kugou Music Optional Cookie Cards */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        {/* QQ Music Card */}
+        <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                QQ 音乐音源
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                免登录即可搜索 QQ 音乐曲库并支持链接直解；可选填入网页端 Cookie 提升直连播放成功率，VIP 曲目自动匹配 B站替补源
+              </p>
+            </div>
+            {qqmusic.loggedIn && (
+              <button
+                type="button"
+                onClick={() => void onLogoutQQ().then(() => onNotify('已解绑 QQ音乐凭证'))}
+                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                解绑
+              </button>
+            )}
+          </div>
+
+          {qqmusic.loggedIn ? (
+            <div className="flex items-center gap-3.5 p-3.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+              <CoverArt
+                src={qqmusic.avatarUrl}
+                alt={qqmusic.nickname || 'QQ音乐'}
+                source="qqmusic"
+                className="w-10 h-10"
+                roundedClass="rounded-full"
+              />
+              <div className="min-w-0">
+                <p className="text-sm font-semibold truncate">{qqmusic.nickname}</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-0.5">
+                  {qqmusic.uid ? `UIN ${qqmusic.uid} · ` : ''}
+                  {qqmusic.vipLabel || 'Cookie 已绑定'}
+                </p>
+              </div>
+            </div>
+          ) : (
+            <form onSubmit={handleQQCookieSubmit} className="space-y-2">
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
+                粘贴 QQ 音乐 Cookie（含 uin 与 qm_keyst / qqmusic_key）
+              </label>
+              <div className="flex gap-2">
+                <input
+                  type="password"
+                  value={qqCookieInput}
+                  onChange={(e) => setQqCookieInput(e.target.value)}
+                  placeholder="uin=123456; qm_keyst=Q_H_L_..."
+                  className="flex-1 px-3 py-2 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
+                />
+                <button
+                  type="submit"
+                  disabled={submitting === 'qq'}
+                  className="px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                >
+                  {submitting === 'qq' ? '验证中' : '验证绑定'}
+                </button>
+              </div>
+            </form>
+          )}
+        </section>
+
+        {/* Kugou Music Card */}
+        <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                酷狗音乐音源
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                免登录即可检索酷狗全网曲库；可选绑定网页端 Cookie（含 kg_mid / token）以解锁更高直连解析率，受限曲目自动回退 B站源
+              </p>
+            </div>
+            {kugou.loggedIn && (
+              <button
+                type="button"
+                onClick={() => void onLogoutKugou().then(() => onNotify('已解绑酷狗音乐凭证'))}
+                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                解绑
+              </button>
+            )}
+          </div>
+
+          {kugou.loggedIn ? (
+            <div className="flex items-center gap-3.5 p-3.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+              <CoverArt
+                src={kugou.avatarUrl}
+                alt={kugou.nickname || '酷狗音乐'}
+                source="kugou"
+                className="w-10 h-10"
+                roundedClass="rounded-full"
+              />
+              <div className="min-w-0">
+                <p className="text-sm font-semibold truncate">{kugou.nickname}</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-0.5">
+                  {kugou.uid ? `ID ${kugou.uid} · ` : ''}
+                  {kugou.vipLabel || 'Cookie 已绑定'}
+                </p>
+              </div>
+            </div>
+          ) : (
+            <form onSubmit={handleKugouCookieSubmit} className="space-y-2">
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
+                粘贴酷狗音乐 Cookie（含 kg_mid / KugooID / token）
+              </label>
+              <div className="flex gap-2">
+                <input
+                  type="password"
+                  value={kugouCookieInput}
+                  onChange={(e) => setKugouCookieInput(e.target.value)}
+                  placeholder="kg_mid=...; token=..."
+                  className="flex-1 px-3 py-2 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 focus:outline-none focus:ring-2 focus:ring-sky-500/30"
+                />
+                <button
+                  type="submit"
+                  disabled={submitting === 'kugou'}
+                  className="px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                >
+                  {submitting === 'kugou' ? '验证中' : '验证绑定'}
+                </button>
+              </div>
+            </form>
+          )}
+        </section>
+      </div>
+
+      {/* Folia Stage Local API Integration Card */}
+      <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-violet-600 dark:text-violet-400" />
+              <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                Folia 舞台联动（Stage Mode API）
+              </h3>
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+              对接本机运行的开源播放器 Folia（默认 <span className="font-mono">http://127.0.0.1:32107</span>），支持直接在聚合库中检索 Folia 多平台音源，或把本台正在播放的曲目同步推送至 Folia 舞台展示沉浸式动态歌词。仅允许本机回环地址连接。
+            </p>
+          </div>
+          <div className="flex items-center gap-3 shrink-0">
+            <span className="inline-flex items-center gap-1.5 text-xs font-medium">
+              <Radio
+                className={`w-3.5 h-3.5 ${
+                  folia.connected ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'
+                }`}
+              />
+              <span className={folia.connected ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-500'}>
+                {folia.connected ? 'Folia 已连通' : folia.enabled ? '等待连接' : '未启用'}
+              </span>
+            </span>
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer whitespace-nowrap">
+              <input
+                type="checkbox"
+                checked={folia.enabled}
+                onChange={(e) => {
+                  void onSaveFoliaConfig({ enabled: e.target.checked })
+                    .then(() => onNotify(e.target.checked ? '已开启 Folia 舞台联动' : '已停用 Folia 舞台联动'))
+                    .catch((err) => onNotify(err instanceof Error ? err.message : '切换失败'));
+                }}
+                className="accent-violet-600"
+              />
+              启用联动
+            </label>
+          </div>
+        </div>
+
+        <form onSubmit={handleSaveFolia} className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end text-xs">
+          <div className="md:col-span-4 space-y-1">
+            <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              本机 Stage API 地址（仅支持 127.0.0.1 / localhost）
+            </label>
+            <input
+              type="text"
+              value={foliaUrlDraft}
+              onChange={(e) => setFoliaUrlDraft(e.target.value)}
+              placeholder="http://127.0.0.1:32107"
+              className="w-full px-3 py-2 font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+            />
+          </div>
+          <div className="md:col-span-5 space-y-1">
+            <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              Bearer Token（在 Folia Stage 设置中复制{folia.hasToken ? ' · 已配置' : ''}）
+            </label>
+            <input
+              type="password"
+              value={foliaTokenDraft}
+              onChange={(e) => setFoliaTokenDraft(e.target.value)}
+              placeholder={folia.hasToken ? '留空保持已保存令牌，或输入新令牌覆盖' : '若 Folia 开启鉴权请粘贴 Token'}
+              className="w-full px-3 py-2 font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+            />
+          </div>
+          <div className="md:col-span-3 flex items-center gap-2">
+            <button
+              type="submit"
+              disabled={foliaBusy}
+              className="flex-1 px-3 py-2 text-xs font-medium rounded-lg bg-violet-600 text-white hover:bg-violet-700 disabled:opacity-50 transition-colors whitespace-nowrap"
+            >
+              {foliaBusy ? '连接中...' : '保存并连通'}
+            </button>
+            <button
+              type="button"
+              disabled={foliaBusy}
+              onClick={() => {
+                setFoliaBusy(true);
+                void onTestFolia()
+                  .then(() => onNotify('已完成 Folia Stage 健康检查'))
+                  .catch((err) => onNotify(err instanceof Error ? err.message : '检测失败'))
+                  .finally(() => setFoliaBusy(false));
+              }}
+              className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+            >
+              测试
+            </button>
+          </div>
+        </form>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100 dark:border-slate-800 text-xs">
+          <label className="inline-flex items-center gap-2 text-slate-700 dark:text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={folia.syncPlaybackToFolia}
+              onChange={(e) => {
+                void onSaveFoliaConfig({ syncPlaybackToFolia: e.target.checked })
+                  .then(() =>
+                    onNotify(
+                      e.target.checked
+                        ? '已开启播歌同步至 Folia 舞台（自动联动歌词与播控）'
+                        : '已关闭自动同步推送到 Folia',
+                    ),
+                  )
+                  .catch((err) => onNotify(err instanceof Error ? err.message : '更新失败'));
+              }}
+              className="accent-violet-600"
+            />
+            <span>切歌/播放暂停时自动同步推送到 Folia 舞台（可用于联动歌词展示与远程播放）</span>
+          </label>
+          {folia.hasToken && (
+            <button
+              type="button"
+              onClick={() =>
+                void onSaveFoliaConfig({ clearToken: true }).then(() => onNotify('已清除 Folia Token'))
+              }
+              className="text-slate-500 hover:text-rose-600 underline underline-offset-2"
+            >
+              清除已存 Token
+            </button>
+          )}
+        </div>
+
+        {folia.statusMessage && (
+          <div className="px-3.5 py-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 text-xs text-slate-600 dark:text-slate-300">
+            {folia.statusMessage}
+          </div>
+        )}
+      </section>
     </div>
   );
 }
@@ -461,11 +803,6 @@ interface PortabilityPanelProps {
   onSetCloseToTray: (enabled: boolean) => Promise<void>;
   onSetGlobalHotkeys: (enabled: boolean) => Promise<void>;
   onOpenDataFolder: () => Promise<boolean> | undefined;
-  onSaveUpdaterConfig: (cfg: Partial<DesktopUpdaterConfig>) => Promise<void>;
-  onCheckForUpdates: () => Promise<void>;
-  onDownloadHotUpdate: () => Promise<void>;
-  onApplyHotUpdate: () => Promise<boolean> | undefined;
-  onOpenExternalUrl: (url: string) => Promise<boolean> | undefined;
   onSetPasscode: (passcode: string) => Promise<unknown>;
   onExportConfig: () => Promise<PortableRoomConfig>;
   onImportConfig: (cfg: Partial<PortableRoomConfig>) => Promise<unknown>;
@@ -480,11 +817,6 @@ export function PortabilityPanel({
   onSetCloseToTray,
   onSetGlobalHotkeys,
   onOpenDataFolder,
-  onSaveUpdaterConfig,
-  onCheckForUpdates,
-  onDownloadHotUpdate,
-  onApplyHotUpdate,
-  onOpenExternalUrl,
   onSetPasscode,
   onExportConfig,
   onImportConfig,
@@ -496,14 +828,7 @@ export function PortabilityPanel({
   const [qrImg, setQrImg] = useState('');
   const [passcodeDraft, setPasscodeDraft] = useState('');
   const [roomSwitchDraft, setRoomSwitchDraft] = useState(roomState.roomCode);
-  const [repoDraft, setRepoDraft] = useState(desktopState.updaterConfig.githubRepo);
-  const [mirrorDraft, setMirrorDraft] = useState(desktopState.updaterConfig.mirrorPrefix);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-
-  useEffect(() => {
-    setRepoDraft(desktopState.updaterConfig.githubRepo);
-    setMirrorDraft(desktopState.updaterConfig.mirrorPrefix);
-  }, [desktopState.updaterConfig.githubRepo, desktopState.updaterConfig.mirrorPrefix]);
 
   const links = {
     console: buildModeUrl('console', roomState.roomCode),
@@ -767,7 +1092,7 @@ export function PortabilityPanel({
         </section>
 
         <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
-          <h3 className="text-sm font-semibold">便携配置快照迁移（JSON）</h3>
+          <h3 className="text-sm font-semibold">房间配置快照迁移（JSON）</h3>
           <p className="text-xs text-slate-500 dark:text-slate-400">
             一键导出当前房间的点歌规则、OBS 皮肤配置与空闲歌单，换设备或备份秒级恢复。
           </p>
@@ -907,181 +1232,239 @@ export function PortabilityPanel({
             静音切换 <span className="font-mono text-slate-800 dark:text-slate-200 ml-1">{desktopState.hotkeys.toggleMute}</span>
           </span>
         </div>
+      </section>
+    </div>
+  );
+}
 
-        {/* Desktop Lightweight Hot-Update (~2MB Bundle) */}
-        <div className="pt-5 border-t border-slate-100 dark:border-slate-800 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="space-y-1">
-              <div className="flex items-center gap-2">
-                <ArrowUpCircle className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  桌面端轻量热更新
-                </h4>
-                <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                  核心 v{desktopState.updateState.currentAppVersion} · 外壳 v{desktopState.updateState.shellVersion}
-                  {desktopState.updateState.runtimeMode === 'hot-updated' ? '（热更新已生效）' : ''}
-                </span>
-              </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                自动从 GitHub Releases 拉取约 2MB 的应用热更包并执行 SHA-256 校验，便携版与安装版均无需重新下载完整安装包；若启动异常将自动回滚。
-              </p>
+interface UpdaterPanelProps {
+  desktopState: DesktopClientState;
+  onSaveUpdaterConfig: (cfg: Partial<DesktopUpdaterConfig>) => Promise<void>;
+  onCheckForUpdates: () => Promise<void>;
+  onDownloadHotUpdate: () => Promise<void>;
+  onApplyHotUpdate: () => Promise<boolean> | undefined;
+  onOpenExternalUrl: (url: string) => Promise<boolean> | undefined;
+  onNotify: (msg: string) => void;
+}
+
+export function UpdaterPanel({
+  desktopState,
+  onSaveUpdaterConfig,
+  onCheckForUpdates,
+  onDownloadHotUpdate,
+  onApplyHotUpdate,
+  onOpenExternalUrl,
+  onNotify,
+}: UpdaterPanelProps) {
+  const [repoDraft, setRepoDraft] = useState(desktopState.updaterConfig.githubRepo);
+  const [mirrorDraft, setMirrorDraft] = useState(desktopState.updaterConfig.mirrorPrefix);
+
+  useEffect(() => {
+    setRepoDraft(desktopState.updaterConfig.githubRepo);
+    setMirrorDraft(desktopState.updaterConfig.mirrorPrefix);
+  }, [desktopState.updaterConfig.githubRepo, desktopState.updaterConfig.mirrorPrefix]);
+
+  const upd = desktopState.updateState;
+
+  return (
+    <div className="space-y-6">
+      <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-2">
+              <ArrowUpCircle className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                桌面端轻量热更新中心
+              </h2>
             </div>
-
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <button
-                type="button"
-                disabled={
-                  !desktopState.isDesktop ||
-                  desktopState.updateState.status === 'checking' ||
-                  desktopState.updateState.status === 'downloading'
-                }
-                onClick={() => void onCheckForUpdates()}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors disabled:opacity-50 whitespace-nowrap"
-              >
-                <RefreshCw
-                  className={`w-3.5 h-3.5 ${desktopState.updateState.status === 'checking' ? 'animate-spin' : ''}`}
-                />
-                {desktopState.updateState.status === 'checking' ? '检查中...' : '检查更新'}
-              </button>
-
-              {desktopState.updateState.status === 'available' && (
-                <button
-                  type="button"
-                  onClick={() => void onDownloadHotUpdate()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 transition-colors whitespace-nowrap"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  下载热更新 v{desktopState.updateState.latestVersion}
-                  {desktopState.updateState.bundleSize > 0
-                    ? `（${(desktopState.updateState.bundleSize / 1024 / 1024).toFixed(2)} MB）`
-                    : ''}
-                </button>
-              )}
-
-              {desktopState.updateState.status === 'ready-to-restart' && (
-                <button
-                  type="button"
-                  onClick={() => void onApplyHotUpdate()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-rose-600 text-white hover:bg-rose-700 transition-colors whitespace-nowrap"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  立即重启生效
-                </button>
-              )}
-
-              {desktopState.updateState.status === 'shell-update-required' &&
-                desktopState.updateState.releasePageUrl && (
-                  <button
-                    type="button"
-                    onClick={() => void onOpenExternalUrl(desktopState.updateState.releasePageUrl)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 whitespace-nowrap"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                    前往下载新版安装包
-                  </button>
-                )}
-            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+              从 GitHub Releases 自动拉取约 2MB 的核心热更包并执行 SHA-256 完整性校验，Windows 标准安装版（NSIS）与 macOS 安装版均无需手动重下完整安装包；若新版异常将自动回滚至上一可用版本。
+            </p>
           </div>
 
-          {/* Live status / progress banner */}
-          {(desktopState.updateState.message || desktopState.updateState.status === 'downloading') && (
-            <div className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 space-y-2 text-xs">
-              <div className="flex items-center justify-between gap-2">
-                <span
-                  className={
-                    desktopState.updateState.status === 'error'
-                      ? 'text-rose-600 dark:text-rose-400 font-medium'
-                      : desktopState.updateState.status === 'ready-to-restart' ||
-                          desktopState.updateState.status === 'available'
-                        ? 'text-emerald-700 dark:text-emerald-400 font-medium'
-                        : 'text-slate-700 dark:text-slate-300'
-                  }
-                >
-                  {desktopState.updateState.message}
-                </span>
-                {desktopState.updateState.status === 'downloading' && (
-                  <span className="font-mono tabular-nums text-slate-500">
-                    {desktopState.updateState.downloadPercent}%
-                  </span>
-                )}
-              </div>
-              {desktopState.updateState.status === 'downloading' && (
-                <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-                  <div
-                    className="h-full bg-emerald-600 rounded-full transition-[width] duration-200"
-                    style={{ width: `${desktopState.updateState.downloadPercent}%` }}
-                  />
-                </div>
-              )}
-              {desktopState.updateState.releaseNotes && (
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                  更新说明：{desktopState.updateState.releaseNotes}
-                </p>
-              )}
-            </div>
-          )}
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={
+                !desktopState.isDesktop ||
+                upd.status === 'checking' ||
+                upd.status === 'downloading'
+              }
+              onClick={() => void onCheckForUpdates()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 hover:opacity-90 transition-opacity disabled:opacity-50 whitespace-nowrap"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${upd.status === 'checking' ? 'animate-spin' : ''}`} />
+              {upd.status === 'checking' ? '检查更新中...' : '立即检查更新'}
+            </button>
 
-          {/* GitHub Repo + Optional China Mirror Source Settings */}
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void onSaveUpdaterConfig({
-                githubRepo: repoDraft.trim(),
-                mirrorPrefix: mirrorDraft.trim(),
-              }).then(() => onNotify('热更新源配置已保存'));
-            }}
-            className="grid grid-cols-1 md:grid-cols-12 gap-2.5 text-xs items-end"
-          >
-            <div className="md:col-span-4 space-y-1">
-              <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                GitHub 仓库（CI 打包时自动写入）
-              </label>
-              <input
-                type="text"
-                disabled={!desktopState.isDesktop}
-                value={repoDraft}
-                onChange={(e) => setRepoDraft(e.target.value)}
-                placeholder="例如 yourname/syncbeat-live"
-                className="w-full px-3 py-2 font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 disabled:opacity-60"
-              />
-            </div>
-            <div className="md:col-span-5 space-y-1">
-              <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                国内下载加速镜像前缀（可选，留空直连 GitHub）
-              </label>
-              <input
-                type="text"
-                disabled={!desktopState.isDesktop}
-                value={mirrorDraft}
-                onChange={(e) => setMirrorDraft(e.target.value)}
-                placeholder="例如 https://gh-proxy.com/"
-                className="w-full px-3 py-2 font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 disabled:opacity-60"
-              />
-            </div>
-            <div className="md:col-span-3 flex items-center justify-between gap-2">
-              <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer whitespace-nowrap">
-                <input
-                  type="checkbox"
-                  disabled={!desktopState.isDesktop}
-                  checked={desktopState.updaterConfig.autoCheckUpdates}
-                  onChange={(e) => {
-                    void onSaveUpdaterConfig({ autoCheckUpdates: e.target.checked });
-                    onNotify(e.target.checked ? '已开启启动时自动检查热更新' : '已关闭自动检查更新');
-                  }}
-                  className="accent-rose-600"
-                />
-                启动自动检测
-              </label>
+            {upd.status === 'available' && (
               <button
-                type="submit"
-                disabled={!desktopState.isDesktop}
-                className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
+                type="button"
+                onClick={() => void onDownloadHotUpdate()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 transition-colors whitespace-nowrap"
               >
-                保存源
+                <Download className="w-3.5 h-3.5" />
+                下载热更新 v{upd.latestVersion}
+                {upd.bundleSize > 0
+                  ? `（${(upd.bundleSize / 1024 / 1024).toFixed(2)} MB）`
+                  : ''}
               </button>
-            </div>
-          </form>
+            )}
+
+            {upd.status === 'ready-to-restart' && (
+              <button
+                type="button"
+                onClick={() => void onApplyHotUpdate()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-rose-600 text-white hover:bg-rose-700 transition-colors whitespace-nowrap"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                立即重启生效
+              </button>
+            )}
+
+            {upd.status === 'shell-update-required' && upd.releasePageUrl && (
+              <button
+                type="button"
+                onClick={() => void onOpenExternalUrl(upd.releasePageUrl)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-rose-600 text-white hover:bg-rose-700 whitespace-nowrap"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                前往下载新版安装包
+              </button>
+            )}
+          </div>
         </div>
+
+        {/* Version Overview Grid */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+          <div className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60">
+            <div className="text-slate-500 dark:text-slate-400">当前核心版本</div>
+            <div className="text-base font-semibold font-mono tabular-nums mt-1 text-slate-900 dark:text-slate-100">
+              v{upd.currentAppVersion}
+            </div>
+          </div>
+          <div className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60">
+            <div className="text-slate-500 dark:text-slate-400">桌面外壳版本</div>
+            <div className="text-base font-semibold font-mono tabular-nums mt-1 text-slate-900 dark:text-slate-100">
+              v{upd.shellVersion}
+            </div>
+          </div>
+          <div className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60">
+            <div className="text-slate-500 dark:text-slate-400">运行模式</div>
+            <div className="text-sm font-semibold mt-1.5 text-slate-900 dark:text-slate-100">
+              {!desktopState.isDesktop
+                ? '浏览器预览态（热更新仅桌面端可用）'
+                : upd.runtimeMode === 'hot-updated'
+                  ? '热更新核心运行中'
+                  : '安装包内置核心'}
+            </div>
+          </div>
+        </div>
+
+        {/* Live Status & Download Progress */}
+        {(upd.message || upd.status === 'downloading') && (
+          <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 space-y-2.5 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span
+                className={
+                  upd.status === 'error'
+                    ? 'text-rose-600 dark:text-rose-400 font-medium'
+                    : upd.status === 'ready-to-restart' || upd.status === 'available'
+                      ? 'text-emerald-700 dark:text-emerald-400 font-medium'
+                      : 'text-slate-700 dark:text-slate-300'
+                }
+              >
+                {upd.message}
+              </span>
+              {upd.status === 'downloading' && (
+                <span className="font-mono tabular-nums text-slate-500">{upd.downloadPercent}%</span>
+              )}
+            </div>
+            {upd.status === 'downloading' && (
+              <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                <div
+                  className="h-full bg-emerald-600 rounded-full transition-[width] duration-200"
+                  style={{ width: `${upd.downloadPercent}%` }}
+                />
+              </div>
+            )}
+            {upd.releaseNotes && (
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed whitespace-pre-line">
+                更新说明：{upd.releaseNotes}
+              </p>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* Update Source Settings */}
+      <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
+        <div>
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">更新源与加速镜像设置</h3>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+            通过 GitHub Actions 发布版本时会自动注入仓库路径；国内网络可填写 HTTPS 镜像前缀以加速下载。
+          </p>
+        </div>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void onSaveUpdaterConfig({
+              githubRepo: repoDraft.trim(),
+              mirrorPrefix: mirrorDraft.trim(),
+            }).then(() => onNotify('热更新源配置已保存'));
+          }}
+          className="grid grid-cols-1 md:grid-cols-12 gap-3 text-xs items-end"
+        >
+          <div className="md:col-span-4 space-y-1">
+            <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              GitHub 仓库（CI 打包时自动写入）
+            </label>
+            <input
+              type="text"
+              disabled={!desktopState.isDesktop}
+              value={repoDraft}
+              onChange={(e) => setRepoDraft(e.target.value)}
+              placeholder="例如 yourname/syncbeat-live"
+              className="w-full px-3 py-2 font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 disabled:opacity-60"
+            />
+          </div>
+          <div className="md:col-span-5 space-y-1">
+            <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              国内下载加速镜像前缀（可选，留空直连 GitHub）
+            </label>
+            <input
+              type="text"
+              disabled={!desktopState.isDesktop}
+              value={mirrorDraft}
+              onChange={(e) => setMirrorDraft(e.target.value)}
+              placeholder="例如 https://gh-proxy.com/"
+              className="w-full px-3 py-2 font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 disabled:opacity-60"
+            />
+          </div>
+          <div className="md:col-span-3 flex items-center justify-between gap-2">
+            <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer whitespace-nowrap">
+              <input
+                type="checkbox"
+                disabled={!desktopState.isDesktop}
+                checked={desktopState.updaterConfig.autoCheckUpdates}
+                onChange={(e) => {
+                  void onSaveUpdaterConfig({ autoCheckUpdates: e.target.checked });
+                  onNotify(e.target.checked ? '已开启启动时自动检查热更新' : '已关闭自动检查更新');
+                }}
+                className="accent-rose-600"
+              />
+              启动自动检测
+            </label>
+            <button
+              type="submit"
+              disabled={!desktopState.isDesktop}
+              className="px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
+            >
+              保存源
+            </button>
+          </div>
+        </form>
       </section>
     </div>
   );

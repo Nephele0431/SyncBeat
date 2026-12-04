@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { useState } from 'react';
 import { useRoomSync } from '../hooks/useRoomSync';
-import type { SearchResultItem } from '../types';
+import type { SearchResultItem, SearchSourceFilter } from '../types';
 import { formatDuration, formatSourceLabel } from '../utils/format';
 import { CoverArt } from './CoverArt';
 
@@ -25,7 +25,7 @@ interface RemoteControllerViewProps {
 export function RemoteControllerView({ roomCode }: RemoteControllerViewProps) {
   const sync = useRoomSync(roomCode, 'remote', '移动端副屏遥控');
   const [query, setQuery] = useState('');
-  const [source, setSource] = useState<'auto' | 'netease' | 'bilibili_video'>('auto');
+  const [source, setSource] = useState<SearchSourceFilter>('auto');
   const [results, setResults] = useState<SearchResultItem[]>([]);
   const [searching, setSearching] = useState(false);
   const [passcodeInput, setPasscodeInput] = useState('');
@@ -229,19 +229,21 @@ export function RemoteControllerView({ roomCode }: RemoteControllerViewProps) {
         {/* Quick Search & Insert */}
         <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
           <form onSubmit={handleSearch} className="space-y-2.5">
-            <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800">
+            <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800">
               {(
                 [
                   ['auto', '聚合'],
                   ['netease', '网易云'],
-                  ['bilibili_video', 'B站音视频'],
-                ] as const
+                  ['qqmusic', 'QQ音乐'],
+                  ['kugou', '酷狗'],
+                  ['bilibili_video', 'B站'],
+                ] as Array<[SearchSourceFilter, string]>
               ).map(([key, label]) => (
                 <button
                   key={key}
                   type="button"
                   onClick={() => setSource(key)}
-                  className={`flex-1 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                  className={`flex-1 min-w-[54px] py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
                     source === key
                       ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
                       : 'text-slate-600 dark:text-slate-400'

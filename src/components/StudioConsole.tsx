@@ -1,6 +1,7 @@
 import {
   ArrowDown,
   ArrowUp,
+  ArrowUpCircle,
   ArrowUpToLine,
   Check,
   Copy,
@@ -32,7 +33,7 @@ import { useCallback, useRef, useState } from 'react';
 import { type DesktopPlaybackCommand, useDesktopBridge } from '../hooks/useDesktopBridge';
 import { useRoomSync } from '../hooks/useRoomSync';
 import { useSkinMods } from '../hooks/useSkinMods';
-import type { GuardLevel, OverlaySkin, SearchResultItem } from '../types';
+import type { GuardLevel, OverlaySkin, SearchResultItem, SearchSourceFilter } from '../types';
 import {
   buildModeUrl,
   formatDuration,
@@ -41,13 +42,20 @@ import {
   formatSourceLabel,
   formatTimeClock,
 } from '../utils/format';
-import { AccountsPanel, PortabilityPanel } from './AccountAndPortabilityPanels';
+import { AccountsPanel, PortabilityPanel, UpdaterPanel } from './AccountAndPortabilityPanels';
 import { CoverArt } from './CoverArt';
 import { DesktopTitleBar } from './DesktopTitleBar';
 import { MediaPlayerEngine } from './MediaPlayerEngine';
 import { ObsOverlayRenderer } from './ObsOverlayView';
 
-type ConsoleTab = 'console' | 'search' | 'danmaku' | 'overlay' | 'accounts' | 'portability';
+type ConsoleTab =
+  | 'console'
+  | 'search'
+  | 'danmaku'
+  | 'overlay'
+  | 'accounts'
+  | 'portability'
+  | 'updater';
 
 interface StudioConsoleProps {
   roomCode: string;
@@ -63,6 +71,7 @@ const NAV_ITEMS: Array<{ id: ConsoleTab; label: string; icon: typeof ListMusic }
   { id: 'overlay', label: 'OBS 透明组件', icon: Layers },
   { id: 'accounts', label: '账号与音源', icon: UserCheck },
   { id: 'portability', label: '多端互联', icon: Share2 },
+  { id: 'updater', label: '检测更新', icon: ArrowUpCircle },
 ];
 
 export function StudioConsole({
@@ -77,7 +86,7 @@ export function StudioConsole({
 
   // Search state
   const [searchQuery, setSearchQuery] = useState('');
-  const [searchSource, setSearchSource] = useState<'auto' | 'netease' | 'bilibili_video' | 'bilibili_audio'>('auto');
+  const [searchSource, setSearchSource] = useState<SearchSourceFilter>('auto');
   const [searchResults, setSearchResults] = useState<SearchResultItem[]>([]);
   const [searching, setSearching] = useState(false);
 
@@ -292,7 +301,7 @@ export function StudioConsole({
           desktopState={desktop.desktopState}
           roomCode={headerRoomId}
           onToggleAlwaysOnTop={() => void desktop.setAlwaysOnTop(!desktop.desktopState.alwaysOnTop)}
-          onOpenUpdater={() => setActiveTab('portability')}
+          onOpenUpdater={() => setActiveTab('updater')}
           onMinimize={() => void desktop.minimize()}
           onToggleMaximize={() => void desktop.toggleMaximize()}
           onClose={() => void desktop.closeWindow()}
@@ -316,19 +325,31 @@ export function StudioConsole({
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
+            const hasPendingUpdate =
+              item.id === 'updater' &&
+              (desktop.desktopState.updateState.status === 'available' ||
+                desktop.desktopState.updateState.status === 'ready-to-restart');
             return (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => setActiveTab(item.id)}
-                className={`w-full flex items-center gap-2.5 px-3 py-2.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap ${
+                className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap ${
                   active
                     ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
                     : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100'
                 }`}
               >
-                <Icon className="w-4 h-4 shrink-0" />
-                <span>{item.label}</span>
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span>{item.label}</span>
+                </span>
+                {hasPendingUpdate && (
+                  <span
+                    className="w-2 h-2 rounded-full bg-emerald-500 shrink-0"
+                    title="发现新版本可热更新"
+                  />
+                )}
               </button>
             );
           })}
@@ -825,10 +846,18 @@ export function StudioConsole({
                           <span>·</span>
                           <button
                             type="button"
-                            onClick={() => setTestCmd('点歌 B站 兰亭序')}
+                            onClick={() => setTestCmd('点歌 QQ 稻香')}
                             className="hover:text-slate-900 dark:hover:text-slate-200 underline underline-offset-2"
                           >
-                            点歌 B站 兰亭序
+                            点歌 QQ 稻香
+                          </button>
+                          <span>·</span>
+                          <button
+                            type="button"
+                            onClick={() => setTestCmd('点歌 酷狗 起风了')}
+                            className="hover:text-slate-900 dark:hover:text-slate-200 underline underline-offset-2"
+                          >
+                            点歌 酷狗 起风了
                           </button>
                           <span>·</span>
                           <button
@@ -883,21 +912,24 @@ export function StudioConsole({
               {activeTab === 'search' && (
                 <div className="space-y-6">
                   <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
-                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                    <div className="flex flex-col gap-3">
                       <div>
                         <h2 className="text-base font-semibold">多音源聚合检索与链接解析</h2>
                         <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                          整合网易云全曲库、B站视频（支持直接粘贴 BV/av 号）、B站音频（au号）及外部音视频直链
+                          整合网易云、QQ音乐、酷狗音乐、B站音视频（BV/av/au）、本机 Folia 舞台曲库及外部音视频直链
                         </p>
                       </div>
-                      <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800 shrink-0">
+                      <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800 w-fit">
                         {(
                           [
                             ['auto', '智能聚合'],
-                            ['netease', '网易云音乐'],
+                            ['netease', '网易云'],
+                            ['qqmusic', 'QQ音乐'],
+                            ['kugou', '酷狗音乐'],
                             ['bilibili_video', 'B站视频 / BV'],
                             ['bilibili_audio', 'B站音频'],
-                          ] as const
+                            ['folia', 'Folia 舞台'],
+                          ] as Array<[SearchSourceFilter, string]>
                         ).map(([key, label]) => (
                           <button
                             key={key}
@@ -922,7 +954,7 @@ export function StudioConsole({
                           type="text"
                           value={searchQuery}
                           onChange={(e) => setSearchQuery(e.target.value)}
-                          placeholder="输入歌名、歌手、BV1...、au12345、网易云歌曲链接或 MP3/MP4 直链"
+                          placeholder="输入歌名、歌手、BV1...、au12345、网易云/QQ音乐歌曲链接或 MP3/MP4 直链"
                           className="w-full pl-10 pr-4 py-2.5 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 focus:outline-none focus:ring-2 focus:ring-rose-500/30"
                         />
                       </div>
@@ -938,7 +970,7 @@ export function StudioConsole({
                     {/* Quick Example Queries */}
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
                       <span>快捷试搜：</span>
-                      {['稻香', '打上花火', '夜曲', 'Lemon 米津玄师', 'BV1GJ411x7h7'].map((sample) => (
+                      {['稻香', '晴天', '起风了', 'Lemon 米津玄师', 'BV1GJ411x7h7'].map((sample) => (
                         <button
                           key={sample}
                           type="button"
@@ -964,7 +996,9 @@ export function StudioConsole({
 
                     {searchResults.length === 0 ? (
                       <div className="py-16 text-center text-sm text-slate-500 dark:text-slate-400">
-                        {searching ? '正在向网易云与 B站检索实时音源...' : '输入关键词或粘贴 BV 号 / 链接开始点歌'}
+                        {searching
+                          ? '正在向多音源曲库检索实时结果...'
+                          : '输入关键词或粘贴 BV 号 / QQ / 网易云链接开始点歌'}
                       </div>
                     ) : (
                       <div className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -1167,9 +1201,12 @@ export function StudioConsole({
                           }
                           className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
                         >
-                          <option value="auto">智能聚合（网易云 + B站）</option>
+                          <option value="auto">智能聚合（全平台优选）</option>
                           <option value="netease">优先网易云音乐</option>
+                          <option value="qqmusic">优先 QQ 音乐</option>
+                          <option value="kugou">优先酷狗音乐</option>
                           <option value="bilibili_video">优先 B站视频/音源</option>
+                          <option value="folia">优先 Folia 舞台曲库</option>
                         </select>
                       </div>
                     </div>
@@ -1248,7 +1285,7 @@ export function StudioConsole({
                         [
                           {
                             key: 'autoVipFallback' as const,
-                            label: '网易云 VIP 曲目自动切换 B站匹配音源（BiliAudioBot 核心特性）',
+                            label: 'VIP / 受限曲目自动切换 B站匹配音源（网易云 / QQ / 酷狗通用）',
                           },
                           {
                             key: 'guardPriority' as const,
@@ -1627,6 +1664,12 @@ export function StudioConsole({
                   onPollNetEaseQr={sync.pollNetEaseQr}
                   onLoginNetEaseCookie={sync.loginNetEaseCookie}
                   onLogoutNetEase={sync.logoutNetEase}
+                  onLoginQQCookie={sync.loginQQMusicCookie}
+                  onLogoutQQ={sync.logoutQQMusic}
+                  onLoginKugouCookie={sync.loginKugouCookie}
+                  onLogoutKugou={sync.logoutKugou}
+                  onSaveFoliaConfig={sync.saveFoliaConfig}
+                  onTestFolia={sync.testFoliaConnection}
                   onNotify={notify}
                 />
               )}
@@ -1642,15 +1685,25 @@ export function StudioConsole({
                   onSetCloseToTray={desktop.setCloseToTray}
                   onSetGlobalHotkeys={desktop.setGlobalHotkeys}
                   onOpenDataFolder={desktop.openDataFolder}
+                  onSetPasscode={sync.setPasscode}
+                  onExportConfig={sync.exportConfig}
+                  onImportConfig={sync.importConfig}
+                  onSwitchRoom={onSwitchRoom}
+                  onNotify={notify}
+                />
+              )}
+
+              {/* ========================================== */}
+              {/* TAB 7: DESKTOP HOT-UPDATER                 */}
+              {/* ========================================== */}
+              {activeTab === 'updater' && (
+                <UpdaterPanel
+                  desktopState={desktop.desktopState}
                   onSaveUpdaterConfig={desktop.saveUpdaterConfig}
                   onCheckForUpdates={desktop.checkForUpdates}
                   onDownloadHotUpdate={desktop.downloadHotUpdate}
                   onApplyHotUpdate={desktop.applyHotUpdate}
                   onOpenExternalUrl={desktop.openExternalUrl}
-                  onSetPasscode={sync.setPasscode}
-                  onExportConfig={sync.exportConfig}
-                  onImportConfig={sync.importConfig}
-                  onSwitchRoom={onSwitchRoom}
                   onNotify={notify}
                 />
               )}
