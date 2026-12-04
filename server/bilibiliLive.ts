@@ -218,6 +218,8 @@ export class BilibiliLiveBridge {
     token: string,
     biliUid: string | undefined,
     roomTitle: string,
+    anchorName: string,
+    anchorUid: string,
     onlineCount: number,
   ): Promise<boolean> {
     return new Promise<boolean>((resolve) => {
@@ -291,6 +293,8 @@ export class BilibiliLiveBridge {
               bilibiliRoomId: String(realRoomId),
               connected: true,
               roomTitle,
+              anchorName: anchorName || undefined,
+              anchorUid: anchorUid || undefined,
               onlineCount,
               statusMessage: biliUid
                 ? `已连接直播间 ${realRoomId}（实时长连接 · 已登录态）`
@@ -298,7 +302,9 @@ export class BilibiliLiveBridge {
               lastConnectedAt: Date.now(),
             };
             this.callbacks.onStatus(this.getStatus());
-            this.callbacks.onSystemLog(`已连接 B站直播间 ${realRoomId} · ${roomTitle}`);
+            this.callbacks.onSystemLog(
+              `已连接 B站直播间 ${realRoomId} · ${anchorName ? `${anchorName} · ` : ''}${roomTitle}`,
+            );
             done(true);
           } else if (pkt.op === 3 && pkt.body.length >= 4) {
             const popularity = pkt.body.readInt32BE(0);
@@ -382,6 +388,8 @@ export class BilibiliLiveBridge {
   private startHttpPollingFallback(
     realRoomId: number,
     roomTitle: string,
+    anchorName: string,
+    anchorUid: string,
     onlineCount: number,
     headers: Record<string, string>,
   ): LiveBridgeStatus {
@@ -439,12 +447,16 @@ export class BilibiliLiveBridge {
       bilibiliRoomId: String(realRoomId),
       connected: true,
       roomTitle,
+      anchorName: anchorName || undefined,
+      anchorUid: anchorUid || undefined,
       onlineCount,
       statusMessage: `已连接直播间 ${realRoomId}（HTTP 弹幕兼容轮询模式）`,
       lastConnectedAt: Date.now(),
     };
     this.callbacks.onStatus(this.getStatus());
-    this.callbacks.onSystemLog(`已通过 HTTP 兼容模式连接 B站直播间 ${realRoomId} · ${roomTitle}`);
+    this.callbacks.onSystemLog(
+      `已通过 HTTP 兼容模式连接 B站直播间 ${realRoomId} · ${anchorName ? `${anchorName} · ` : ''}${roomTitle}`,
+    );
     return this.getStatus();
   }
 
@@ -476,9 +488,11 @@ export class BilibiliLiveBridge {
       Cookie: cookieHeader,
     };
 
-    // 2. Resolve real room_id & metadata
+    // 2. Resolve real room_id, anchor UID, anchor name & room title
     let realRoomId = Number(cleanRoomId);
     let roomTitle = `B站直播间 ${cleanRoomId}`;
+    let anchorUid = '';
+    let anchorName = '';
     let onlineCount = 0;
 
     try {
@@ -489,16 +503,58 @@ export class BilibiliLiveBridge {
       if (infoRes.ok) {
         const infoJson = (await infoRes.json()) as {
           code?: number;
-          data?: { room_id?: number; title?: string; online?: number };
+          data?: { room_id?: number; uid?: number; title?: string; online?: number };
         };
         if (infoJson.code === 0 && infoJson.data) {
           realRoomId = infoJson.data.room_id || realRoomId;
           roomTitle = infoJson.data.title || roomTitle;
+          if (infoJson.data.uid) anchorUid = String(infoJson.data.uid);
           onlineCount = infoJson.data.online || 0;
         }
       }
     } catch {
       // continue with provided room id
+    }
+
+    // Fetch anchor nickname (Master/info via uid, fallback to get_anchor_in_room)
+    try {
+      if (anchorUid) {
+        const masterRes = await fetch(
+          `https://api.live.bilibili.com/live_user/v1/Master/info?uid=${encodeURIComponent(anchorUid)}`,
+          { headers, signal: AbortSignal.timeout(5000) },
+        );
+        if (masterRes.ok) {
+          const masterJson = (await masterRes.json()) as {
+            code?: number;
+            data?: { info?: { uname?: string } };
+          };
+          if (masterJson.code === 0 && masterJson.data?.info?.uname) {
+            anchorName = masterJson.data.info.uname;
+          }
+        }
+      }
+      if (!anchorName || !anchorUid) {
+        const anchorRes = await fetch(
+          `https://api.live.bilibili.com/live_user/v1/UserInfo/get_anchor_in_room?roomid=${realRoomId}`,
+          { headers, signal: AbortSignal.timeout(5000) },
+        );
+        if (anchorRes.ok) {
+          const anchorJson = (await anchorRes.json()) as {
+            code?: number;
+            data?: { info?: { uid?: number; uname?: string } };
+          };
+          if (anchorJson.code === 0 && anchorJson.data?.info) {
+            if (!anchorUid && anchorJson.data.info.uid) {
+              anchorUid = String(anchorJson.data.info.uid);
+            }
+            if (!anchorName && anchorJson.data.info.uname) {
+              anchorName = anchorJson.data.info.uname;
+            }
+          }
+        }
+      }
+    } catch {
+      // anchor name lookup is non-fatal
     }
 
     // 3. Call WBI-signed getDanmuInfo to retrieve real auth token + edge WSS host list
@@ -552,6 +608,8 @@ export class BilibiliLiveBridge {
         token,
         biliUid,
         roomTitle,
+        anchorName,
+        anchorUid,
         onlineCount,
       );
       if (ok) {
@@ -560,6 +618,13 @@ export class BilibiliLiveBridge {
     }
 
     // 5. Fallback to HTTP danmaku polling if outbound WSS is blocked
-    return this.startHttpPollingFallback(realRoomId, roomTitle, onlineCount, headers);
+    return this.startHttpPollingFallback(
+      realRoomId,
+      roomTitle,
+      anchorName,
+      anchorUid,
+      onlineCount,
+      headers,
+    );
   }
 }

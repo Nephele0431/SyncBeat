@@ -233,6 +233,16 @@ export function StudioConsole({
   };
 
   const activeNavTitle = NAV_ITEMS.find((n) => n.id === activeTab)?.label || '播控与队列';
+  const liveConnected = Boolean(state?.liveBridge.connected);
+  const liveAnchorName = state?.liveBridge.anchorName?.trim() || '';
+  const liveRoomTitle = state?.liveBridge.roomTitle?.trim() || '';
+  const liveAnchorUid = state?.liveBridge.anchorUid?.trim() || '';
+  const headerRoomLabel = liveConnected
+    ? [liveAnchorName, liveRoomTitle].filter(Boolean).join(' · ') || state?.roomName || '直播间'
+    : state?.roomName || '直播间';
+  const headerRoomId = liveConnected
+    ? liveAnchorUid || state?.liveBridge.bilibiliRoomId || roomCode
+    : roomCode;
 
   return (
     <div
@@ -241,7 +251,7 @@ export function StudioConsole({
       {desktop.isDesktop && (
         <DesktopTitleBar
           desktopState={desktop.desktopState}
-          roomCode={roomCode}
+          roomCode={headerRoomId}
           onToggleAlwaysOnTop={() => void desktop.setAlwaysOnTop(!desktop.desktopState.alwaysOnTop)}
           onMinimize={() => void desktop.minimize()}
           onToggleMaximize={() => void desktop.toggleMaximize()}
@@ -314,16 +324,26 @@ export function StudioConsole({
               音律直播台
             </span>
             <span className="text-slate-300 dark:text-slate-700 lg:hidden">/</span>
-            <span className="text-slate-500 dark:text-slate-400 hidden lg:inline whitespace-nowrap">
-              {state?.roomName || '直播间'}
+            <span
+              className="text-slate-600 dark:text-slate-300 hidden lg:inline truncate max-w-[360px]"
+              title={headerRoomLabel}
+            >
+              {headerRoomLabel}
             </span>
             <span className="text-slate-300 dark:text-slate-700 hidden lg:inline">/</span>
-            <span className="font-medium text-slate-900 dark:text-slate-100 truncate">
+            <span className="font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0">
               {activeNavTitle}
             </span>
             <span className="text-slate-300 dark:text-slate-700 hidden sm:inline">·</span>
-            <span className="hidden sm:inline text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
-              房间 {roomCode}
+            <span
+              className="hidden sm:inline text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0"
+              title={
+                liveConnected && liveAnchorUid
+                  ? `主播 ID：${liveAnchorUid}（直播间 ${state?.liveBridge.bilibiliRoomId}）`
+                  : `同步房间号：${roomCode}`
+              }
+            >
+              房间 {headerRoomId}
             </span>
           </div>
 

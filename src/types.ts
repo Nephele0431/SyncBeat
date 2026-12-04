@@ -127,6 +127,7 @@ export interface LiveBridgeStatus {
   connected: boolean;
   roomTitle?: string;
   anchorName?: string;
+  anchorUid?: string;
   onlineCount?: number;
   statusMessage?: string;
   lastConnectedAt?: number;
