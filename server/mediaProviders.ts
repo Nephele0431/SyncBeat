@@ -526,19 +526,27 @@ export async function resolveTrackPlayback(
     let finalMediaUrl = outerUrl;
 
     try {
-      const probe = await fetch(outerUrl, {
-        method: 'GET',
-        redirect: 'follow',
-        headers: {
-          'User-Agent': UA,
-          Referer: 'https://music.163.com/',
-          Range: 'bytes=0-1024',
-          ...(cookies.netease ? { Cookie: cookies.netease } : {}),
-        },
-        signal: AbortSignal.timeout(6000),
-      });
+      const probeController = new AbortController();
+      const probeTimer = setTimeout(() => probeController.abort(), 6000);
+      let probe: Response;
+      try {
+        probe = await fetch(outerUrl, {
+          method: 'GET',
+          redirect: 'follow',
+          headers: {
+            'User-Agent': UA,
+            Referer: 'https://music.163.com/',
+            Range: 'bytes=0-1024',
+            ...(cookies.netease ? { Cookie: cookies.netease } : {}),
+          },
+          signal: probeController.signal,
+        });
+      } finally {
+        clearTimeout(probeTimer);
+      }
       const contentType = probe.headers.get('content-type') || '';
       const resolvedUrl = probe.url || outerUrl;
+      void probe.body?.cancel().catch(() => {});
       if (
         probe.ok &&
         (contentType.includes('audio') || contentType.includes('octet-stream')) &&

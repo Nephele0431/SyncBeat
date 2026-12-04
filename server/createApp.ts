@@ -443,6 +443,58 @@ export function createSyncBeatApp(): SyncBeatAppBundle {
   // ==========================================
   // SSRF-Safe Media & Cover Proxy
   // ==========================================
+  async function fetchWithConnectTimeout(
+    url: string,
+    init: Omit<RequestInit, 'signal'>,
+    connectTimeoutMs: number,
+    controller: AbortController,
+  ): Promise<Response> {
+    const timer = setTimeout(() => {
+      if (!controller.signal.aborted) {
+        controller.abort(new Error('Upstream connect timeout'));
+      }
+    }, connectTimeoutMs);
+    try {
+      return await fetch(url, { ...init, signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function pipeWebStreamToExpress(
+    body: ReadableStream<Uint8Array>,
+    res: express.Response,
+    controller: AbortController,
+  ): void {
+    const nodeStream = Readable.fromWeb(body as never);
+    const cleanup = () => {
+      if (!controller.signal.aborted) {
+        controller.abort();
+      }
+      if (!nodeStream.destroyed) {
+        nodeStream.destroy();
+      }
+    };
+
+    nodeStream.on('error', () => {
+      if (!res.headersSent) {
+        res.status(502);
+      }
+      if (!res.writableEnded) {
+        res.end();
+      }
+    });
+
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        cleanup();
+      }
+    });
+
+    res.on('error', cleanup);
+    nodeStream.pipe(res);
+  }
+
   app.get('/api/proxy/image', async (req, res) => {
     const rawUrl = String(req.query.url || '');
     const check = isAllowedProxyUrl(rawUrl);
@@ -450,31 +502,44 @@ export function createSyncBeatApp(): SyncBeatAppBundle {
       res.status(403).json({ error: check.reason || 'Disallowed host' });
       return;
     }
+    const controller = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded && !controller.signal.aborted) {
+        controller.abort();
+      }
+    });
     try {
       const isBili = check.url.hostname.includes('hdslb') || check.url.hostname.includes('bili');
-      const upstream = await fetch(check.url.toString(), {
-        headers: {
-          'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-          Referer: isBili ? 'https://www.bilibili.com/' : 'https://music.163.com/',
+      const upstream = await fetchWithConnectTimeout(
+        check.url.toString(),
+        {
+          headers: {
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+            Referer: isBili ? 'https://www.bilibili.com/' : 'https://music.163.com/',
+          },
+          redirect: 'manual',
         },
-        redirect: 'manual',
-        signal: AbortSignal.timeout(8000),
-      });
+        8000,
+        controller,
+      );
       if (!upstream.ok || !upstream.body) {
+        void upstream.body?.cancel().catch(() => {});
         res.status(upstream.status || 502).end();
         return;
       }
       const ct = upstream.headers.get('content-type') || 'image/jpeg';
       if (!ct.startsWith('image/')) {
+        void upstream.body.cancel().catch(() => {});
         res.status(415).end();
         return;
       }
       res.setHeader('Content-Type', ct);
       res.setHeader('Cache-Control', 'public, max-age=86400');
-      Readable.fromWeb(upstream.body as never).pipe(res);
+      pipeWebStreamToExpress(upstream.body, res, controller);
     } catch {
-      res.status(502).end();
+      if (!res.headersSent) res.status(502);
+      if (!res.writableEnded) res.end();
     }
   });
 
@@ -485,6 +550,12 @@ export function createSyncBeatApp(): SyncBeatAppBundle {
       res.status(403).json({ error: check.reason || 'Disallowed media host' });
       return;
     }
+    const controller = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded && !controller.signal.aborted) {
+        controller.abort();
+      }
+    });
     try {
       const isBili =
         check.url.hostname.includes('bilivideo') ||
@@ -499,24 +570,34 @@ export function createSyncBeatApp(): SyncBeatAppBundle {
         reqHeaders.Range = String(req.headers.range);
       }
 
-      const upstream = await fetch(check.url.toString(), {
-        headers: reqHeaders,
-        redirect: 'manual',
-        signal: AbortSignal.timeout(15000),
-      });
+      const upstream = await fetchWithConnectTimeout(
+        check.url.toString(),
+        {
+          headers: reqHeaders,
+          redirect: 'manual',
+        },
+        15000,
+        controller,
+      );
 
       if (upstream.status >= 300 && upstream.status < 400) {
         const location = upstream.headers.get('location');
+        void upstream.body?.cancel().catch(() => {});
         if (!location || !isAllowedProxyUrl(location).ok) {
           res.status(403).end();
           return;
         }
-        const redirected = await fetch(location, {
-          headers: reqHeaders,
-          redirect: 'manual',
-          signal: AbortSignal.timeout(15000),
-        });
+        const redirected = await fetchWithConnectTimeout(
+          location,
+          {
+            headers: reqHeaders,
+            redirect: 'manual',
+          },
+          15000,
+          controller,
+        );
         if (!redirected.ok || !redirected.body) {
+          void redirected.body?.cancel().catch(() => {});
           res.status(redirected.status || 502).end();
           return;
         }
@@ -525,11 +606,12 @@ export function createSyncBeatApp(): SyncBeatAppBundle {
           const v = redirected.headers.get(h);
           if (v) res.setHeader(h, v);
         }
-        Readable.fromWeb(redirected.body as never).pipe(res);
+        pipeWebStreamToExpress(redirected.body, res, controller);
         return;
       }
 
       if (!upstream.ok || !upstream.body) {
+        void upstream.body?.cancel().catch(() => {});
         res.status(upstream.status || 502).end();
         return;
       }
@@ -539,9 +621,10 @@ export function createSyncBeatApp(): SyncBeatAppBundle {
         const v = upstream.headers.get(h);
         if (v) res.setHeader(h, v);
       }
-      Readable.fromWeb(upstream.body as never).pipe(res);
+      pipeWebStreamToExpress(upstream.body, res, controller);
     } catch {
-      res.status(502).end();
+      if (!res.headersSent) res.status(502);
+      if (!res.writableEnded) res.end();
     }
   });
 

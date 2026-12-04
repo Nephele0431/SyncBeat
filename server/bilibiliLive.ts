@@ -15,25 +15,43 @@ const MIXIN_KEY_ENC_TAB = [
 let cachedSpi: { buvid3: string; buvid4: string; at: number } | null = null;
 let cachedMixinKey: { key: string; at: number } | null = null;
 
+async function fetchJsonWithTimeout<T>(
+  url: string,
+  headers: Record<string, string>,
+  timeoutMs: number,
+): Promise<{ ok: boolean; status: number; data: T | null }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error('Request timeout')), timeoutMs);
+  try {
+    const res = await fetch(url, { headers, signal: controller.signal });
+    if (!res.ok) {
+      void res.body?.cancel().catch(() => {});
+      return { ok: false, status: res.status, data: null };
+    }
+    const data = (await res.json()) as T;
+    return { ok: true, status: res.status, data };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function fetchBiliSpi(): Promise<{ buvid3: string; buvid4: string }> {
   if (cachedSpi && Date.now() - cachedSpi.at < 30 * 60 * 1000) {
     return { buvid3: cachedSpi.buvid3, buvid4: cachedSpi.buvid4 };
   }
   try {
-    const res = await fetch('https://api.bilibili.com/x/frontend/finger/spi', {
-      headers: { 'User-Agent': UA, Referer: 'https://live.bilibili.com/' },
-      signal: AbortSignal.timeout(6000),
-    });
-    if (res.ok) {
-      const json = (await res.json()) as { data?: { b_3?: string; b_4?: string } };
-      if (json.data?.b_3) {
-        cachedSpi = {
-          buvid3: json.data.b_3,
-          buvid4: json.data.b_4 || '',
-          at: Date.now(),
-        };
-        return { buvid3: cachedSpi.buvid3, buvid4: cachedSpi.buvid4 };
-      }
+    const res = await fetchJsonWithTimeout<{ data?: { b_3?: string; b_4?: string } }>(
+      'https://api.bilibili.com/x/frontend/finger/spi',
+      { 'User-Agent': UA, Referer: 'https://live.bilibili.com/' },
+      6000,
+    );
+    if (res.ok && res.data?.data?.b_3) {
+      cachedSpi = {
+        buvid3: res.data.data.b_3,
+        buvid4: res.data.data.b_4 || '',
+        at: Date.now(),
+      };
+      return { buvid3: cachedSpi.buvid3, buvid4: cachedSpi.buvid4 };
     }
   } catch {
     // fallback below
@@ -45,20 +63,21 @@ async function fetchWbiMixinKey(cookieHeader: string): Promise<string> {
   if (cachedMixinKey && Date.now() - cachedMixinKey.at < 30 * 60 * 1000) {
     return cachedMixinKey.key;
   }
-  const res = await fetch('https://api.bilibili.com/x/web-interface/nav', {
-    headers: {
+  const res = await fetchJsonWithTimeout<{
+    data?: { wbi_img?: { img_url?: string; sub_url?: string } };
+  }>(
+    'https://api.bilibili.com/x/web-interface/nav',
+    {
       'User-Agent': UA,
       Referer: 'https://www.bilibili.com/',
       Cookie: cookieHeader,
     },
-    signal: AbortSignal.timeout(6000),
-  });
-  if (!res.ok) {
+    6000,
+  );
+  if (!res.ok || !res.data) {
     throw new Error('无法获取 B站 WBI 签名密钥');
   }
-  const json = (await res.json()) as {
-    data?: { wbi_img?: { img_url?: string; sub_url?: string } };
-  };
+  const json = res.data;
   const imgUrl = json.data?.wbi_img?.img_url || '';
   const subUrl = json.data?.wbi_img?.sub_url || '';
   const imgKey = imgUrl.slice(imgUrl.lastIndexOf('/') + 1, imgUrl.lastIndexOf('.'));
@@ -397,12 +416,7 @@ export class BilibiliLiveBridge {
 
     const pollOnce = async () => {
       try {
-        const res = await fetch(
-          `https://api.live.bilibili.com/xlive/web-room/v1/dM/gethistory?roomid=${realRoomId}`,
-          { headers, signal: AbortSignal.timeout(5000) },
-        );
-        if (!res.ok) return;
-        const json = (await res.json()) as {
+        const res = await fetchJsonWithTimeout<{
           code?: number;
           data?: {
             room?: Array<{
@@ -413,7 +427,13 @@ export class BilibiliLiveBridge {
               guard_level?: number;
             }>;
           };
-        };
+        }>(
+          `https://api.live.bilibili.com/xlive/web-room/v1/dM/gethistory?roomid=${realRoomId}`,
+          headers,
+          5000,
+        );
+        if (!res.ok || !res.data) return;
+        const json = res.data;
         const list = json.data?.room || [];
         for (const item of list) {
           const key = `${item.timeline || ''}|${item.uid || ''}|${item.text || ''}`;
@@ -496,21 +516,20 @@ export class BilibiliLiveBridge {
     let onlineCount = 0;
 
     try {
-      const infoRes = await fetch(
+      const infoRes = await fetchJsonWithTimeout<{
+        code?: number;
+        data?: { room_id?: number; uid?: number; title?: string; online?: number };
+      }>(
         `https://api.live.bilibili.com/room/v1/Room/get_info?room_id=${cleanRoomId}`,
-        { headers, signal: AbortSignal.timeout(6000) },
+        headers,
+        6000,
       );
-      if (infoRes.ok) {
-        const infoJson = (await infoRes.json()) as {
-          code?: number;
-          data?: { room_id?: number; uid?: number; title?: string; online?: number };
-        };
-        if (infoJson.code === 0 && infoJson.data) {
-          realRoomId = infoJson.data.room_id || realRoomId;
-          roomTitle = infoJson.data.title || roomTitle;
-          if (infoJson.data.uid) anchorUid = String(infoJson.data.uid);
-          onlineCount = infoJson.data.online || 0;
-        }
+      if (infoRes.ok && infoRes.data?.code === 0 && infoRes.data.data) {
+        const infoData = infoRes.data.data;
+        realRoomId = infoData.room_id || realRoomId;
+        roomTitle = infoData.title || roomTitle;
+        if (infoData.uid) anchorUid = String(infoData.uid);
+        onlineCount = infoData.online || 0;
       }
     } catch {
       // continue with provided room id
@@ -519,37 +538,34 @@ export class BilibiliLiveBridge {
     // Fetch anchor nickname (Master/info via uid, fallback to get_anchor_in_room)
     try {
       if (anchorUid) {
-        const masterRes = await fetch(
+        const masterRes = await fetchJsonWithTimeout<{
+          code?: number;
+          data?: { info?: { uname?: string } };
+        }>(
           `https://api.live.bilibili.com/live_user/v1/Master/info?uid=${encodeURIComponent(anchorUid)}`,
-          { headers, signal: AbortSignal.timeout(5000) },
+          headers,
+          5000,
         );
-        if (masterRes.ok) {
-          const masterJson = (await masterRes.json()) as {
-            code?: number;
-            data?: { info?: { uname?: string } };
-          };
-          if (masterJson.code === 0 && masterJson.data?.info?.uname) {
-            anchorName = masterJson.data.info.uname;
-          }
+        if (masterRes.ok && masterRes.data?.code === 0 && masterRes.data.data?.info?.uname) {
+          anchorName = masterRes.data.data.info.uname;
         }
       }
       if (!anchorName || !anchorUid) {
-        const anchorRes = await fetch(
+        const anchorRes = await fetchJsonWithTimeout<{
+          code?: number;
+          data?: { info?: { uid?: number; uname?: string } };
+        }>(
           `https://api.live.bilibili.com/live_user/v1/UserInfo/get_anchor_in_room?roomid=${realRoomId}`,
-          { headers, signal: AbortSignal.timeout(5000) },
+          headers,
+          5000,
         );
-        if (anchorRes.ok) {
-          const anchorJson = (await anchorRes.json()) as {
-            code?: number;
-            data?: { info?: { uid?: number; uname?: string } };
-          };
-          if (anchorJson.code === 0 && anchorJson.data?.info) {
-            if (!anchorUid && anchorJson.data.info.uid) {
-              anchorUid = String(anchorJson.data.info.uid);
-            }
-            if (!anchorName && anchorJson.data.info.uname) {
-              anchorName = anchorJson.data.info.uname;
-            }
+        if (anchorRes.ok && anchorRes.data?.code === 0 && anchorRes.data.data?.info) {
+          const info = anchorRes.data.data.info;
+          if (!anchorUid && info.uid) {
+            anchorUid = String(info.uid);
+          }
+          if (!anchorName && info.uname) {
+            anchorName = info.uname;
           }
         }
       }
@@ -564,30 +580,26 @@ export class BilibiliLiveBridge {
     try {
       const mixinKey = await fetchWbiMixinKey(cookieHeader);
       const signedQs = signWbiQuery({ id: realRoomId, type: 0 }, mixinKey);
-      const danmuRes = await fetch(
+      const danmuRes = await fetchJsonWithTimeout<{
+        code?: number;
+        data?: {
+          token?: string;
+          host_list?: Array<{ host?: string; wss_port?: number }>;
+        };
+      }>(
         `https://api.live.bilibili.com/xlive/web-room/v1/index/getDanmuInfo?${signedQs}`,
         {
-          headers: {
-            ...headers,
-            Referer: `https://live.bilibili.com/${realRoomId}`,
-          },
-          signal: AbortSignal.timeout(6000),
+          ...headers,
+          Referer: `https://live.bilibili.com/${realRoomId}`,
         },
+        6000,
       );
-      if (danmuRes.ok) {
-        const danmuJson = (await danmuRes.json()) as {
-          code?: number;
-          data?: {
-            token?: string;
-            host_list?: Array<{ host?: string; wss_port?: number }>;
-          };
-        };
-        if (danmuJson.code === 0 && danmuJson.data) {
-          token = danmuJson.data.token || '';
-          for (const h of danmuJson.data.host_list || []) {
-            if (h.host) {
-              candidateUrls.push(`wss://${h.host}:${h.wss_port || 443}/sub`);
-            }
+      if (danmuRes.ok && danmuRes.data?.code === 0 && danmuRes.data.data) {
+        const danmuData = danmuRes.data.data;
+        token = danmuData.token || '';
+        for (const h of danmuData.host_list || []) {
+          if (h.host) {
+            candidateUrls.push(`wss://${h.host}:${h.wss_port || 443}/sub`);
           }
         }
       }

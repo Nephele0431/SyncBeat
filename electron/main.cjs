@@ -12,6 +12,15 @@ const {
   shell,
 } = require('electron');
 
+// Prevent transient upstream stream/network aborts from showing Electron's main-process crash dialog
+process.on('uncaughtException', (err) => {
+  console.error('[SyncBeat Main] Caught exception:', err);
+});
+
+process.on('unhandledRejection', (reason) => {
+  console.error('[SyncBeat Main] Unhandled rejection:', reason);
+});
+
 // Allow unattended audio/video autoplay for live-streaming song requests
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
