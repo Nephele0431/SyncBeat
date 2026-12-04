@@ -1,4 +1,5 @@
 import {
+  ArrowUpCircle,
   Check,
   Copy,
   Download,
@@ -11,13 +12,14 @@ import {
   Monitor,
   QrCode,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   Smartphone,
   Tv,
   Upload,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import type { DesktopClientState } from '../hooks/useDesktopBridge';
+import type { DesktopClientState, DesktopUpdaterConfig } from '../hooks/useDesktopBridge';
 import type { PortableRoomConfig, RoomState } from '../types';
 import { buildModeUrl, formatTimeClock } from '../utils/format';
 import { CoverArt } from './CoverArt';
@@ -459,6 +461,11 @@ interface PortabilityPanelProps {
   onSetCloseToTray: (enabled: boolean) => Promise<void>;
   onSetGlobalHotkeys: (enabled: boolean) => Promise<void>;
   onOpenDataFolder: () => Promise<boolean> | undefined;
+  onSaveUpdaterConfig: (cfg: Partial<DesktopUpdaterConfig>) => Promise<void>;
+  onCheckForUpdates: () => Promise<void>;
+  onDownloadHotUpdate: () => Promise<void>;
+  onApplyHotUpdate: () => Promise<boolean> | undefined;
+  onOpenExternalUrl: (url: string) => Promise<boolean> | undefined;
   onSetPasscode: (passcode: string) => Promise<unknown>;
   onExportConfig: () => Promise<PortableRoomConfig>;
   onImportConfig: (cfg: Partial<PortableRoomConfig>) => Promise<unknown>;
@@ -473,6 +480,11 @@ export function PortabilityPanel({
   onSetCloseToTray,
   onSetGlobalHotkeys,
   onOpenDataFolder,
+  onSaveUpdaterConfig,
+  onCheckForUpdates,
+  onDownloadHotUpdate,
+  onApplyHotUpdate,
+  onOpenExternalUrl,
   onSetPasscode,
   onExportConfig,
   onImportConfig,
@@ -484,7 +496,14 @@ export function PortabilityPanel({
   const [qrImg, setQrImg] = useState('');
   const [passcodeDraft, setPasscodeDraft] = useState('');
   const [roomSwitchDraft, setRoomSwitchDraft] = useState(roomState.roomCode);
+  const [repoDraft, setRepoDraft] = useState(desktopState.updaterConfig.githubRepo);
+  const [mirrorDraft, setMirrorDraft] = useState(desktopState.updaterConfig.mirrorPrefix);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setRepoDraft(desktopState.updaterConfig.githubRepo);
+    setMirrorDraft(desktopState.updaterConfig.mirrorPrefix);
+  }, [desktopState.updaterConfig.githubRepo, desktopState.updaterConfig.mirrorPrefix]);
 
   const links = {
     console: buildModeUrl('console', roomState.roomCode),
@@ -887,6 +906,181 @@ export function PortabilityPanel({
           <span>
             静音切换 <span className="font-mono text-slate-800 dark:text-slate-200 ml-1">{desktopState.hotkeys.toggleMute}</span>
           </span>
+        </div>
+
+        {/* Desktop Lightweight Hot-Update (~2MB Bundle) */}
+        <div className="pt-5 border-t border-slate-100 dark:border-slate-800 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <ArrowUpCircle className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  桌面端轻量热更新
+                </h4>
+                <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                  核心 v{desktopState.updateState.currentAppVersion} · 外壳 v{desktopState.updateState.shellVersion}
+                  {desktopState.updateState.runtimeMode === 'hot-updated' ? '（热更新已生效）' : ''}
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                自动从 GitHub Releases 拉取约 2MB 的应用热更包并执行 SHA-256 校验，便携版与安装版均无需重新下载完整安装包；若启动异常将自动回滚。
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={
+                  !desktopState.isDesktop ||
+                  desktopState.updateState.status === 'checking' ||
+                  desktopState.updateState.status === 'downloading'
+                }
+                onClick={() => void onCheckForUpdates()}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors disabled:opacity-50 whitespace-nowrap"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${desktopState.updateState.status === 'checking' ? 'animate-spin' : ''}`}
+                />
+                {desktopState.updateState.status === 'checking' ? '检查中...' : '检查更新'}
+              </button>
+
+              {desktopState.updateState.status === 'available' && (
+                <button
+                  type="button"
+                  onClick={() => void onDownloadHotUpdate()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 transition-colors whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  下载热更新 v{desktopState.updateState.latestVersion}
+                  {desktopState.updateState.bundleSize > 0
+                    ? `（${(desktopState.updateState.bundleSize / 1024 / 1024).toFixed(2)} MB）`
+                    : ''}
+                </button>
+              )}
+
+              {desktopState.updateState.status === 'ready-to-restart' && (
+                <button
+                  type="button"
+                  onClick={() => void onApplyHotUpdate()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-rose-600 text-white hover:bg-rose-700 transition-colors whitespace-nowrap"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  立即重启生效
+                </button>
+              )}
+
+              {desktopState.updateState.status === 'shell-update-required' &&
+                desktopState.updateState.releasePageUrl && (
+                  <button
+                    type="button"
+                    onClick={() => void onOpenExternalUrl(desktopState.updateState.releasePageUrl)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 whitespace-nowrap"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    前往下载新版安装包
+                  </button>
+                )}
+            </div>
+          </div>
+
+          {/* Live status / progress banner */}
+          {(desktopState.updateState.message || desktopState.updateState.status === 'downloading') && (
+            <div className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 space-y-2 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span
+                  className={
+                    desktopState.updateState.status === 'error'
+                      ? 'text-rose-600 dark:text-rose-400 font-medium'
+                      : desktopState.updateState.status === 'ready-to-restart' ||
+                          desktopState.updateState.status === 'available'
+                        ? 'text-emerald-700 dark:text-emerald-400 font-medium'
+                        : 'text-slate-700 dark:text-slate-300'
+                  }
+                >
+                  {desktopState.updateState.message}
+                </span>
+                {desktopState.updateState.status === 'downloading' && (
+                  <span className="font-mono tabular-nums text-slate-500">
+                    {desktopState.updateState.downloadPercent}%
+                  </span>
+                )}
+              </div>
+              {desktopState.updateState.status === 'downloading' && (
+                <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                  <div
+                    className="h-full bg-emerald-600 rounded-full transition-[width] duration-200"
+                    style={{ width: `${desktopState.updateState.downloadPercent}%` }}
+                  />
+                </div>
+              )}
+              {desktopState.updateState.releaseNotes && (
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                  更新说明：{desktopState.updateState.releaseNotes}
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* GitHub Repo + Optional China Mirror Source Settings */}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void onSaveUpdaterConfig({
+                githubRepo: repoDraft.trim(),
+                mirrorPrefix: mirrorDraft.trim(),
+              }).then(() => onNotify('热更新源配置已保存'));
+            }}
+            className="grid grid-cols-1 md:grid-cols-12 gap-2.5 text-xs items-end"
+          >
+            <div className="md:col-span-4 space-y-1">
+              <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                GitHub 仓库（CI 打包时自动写入）
+              </label>
+              <input
+                type="text"
+                disabled={!desktopState.isDesktop}
+                value={repoDraft}
+                onChange={(e) => setRepoDraft(e.target.value)}
+                placeholder="例如 yourname/syncbeat-live"
+                className="w-full px-3 py-2 font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 disabled:opacity-60"
+              />
+            </div>
+            <div className="md:col-span-5 space-y-1">
+              <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                国内下载加速镜像前缀（可选，留空直连 GitHub）
+              </label>
+              <input
+                type="text"
+                disabled={!desktopState.isDesktop}
+                value={mirrorDraft}
+                onChange={(e) => setMirrorDraft(e.target.value)}
+                placeholder="例如 https://gh-proxy.com/"
+                className="w-full px-3 py-2 font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 disabled:opacity-60"
+              />
+            </div>
+            <div className="md:col-span-3 flex items-center justify-between gap-2">
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer whitespace-nowrap">
+                <input
+                  type="checkbox"
+                  disabled={!desktopState.isDesktop}
+                  checked={desktopState.updaterConfig.autoCheckUpdates}
+                  onChange={(e) => {
+                    void onSaveUpdaterConfig({ autoCheckUpdates: e.target.checked });
+                    onNotify(e.target.checked ? '已开启启动时自动检查热更新' : '已关闭自动检查更新');
+                  }}
+                  className="accent-rose-600"
+                />
+                启动自动检测
+              </label>
+              <button
+                type="submit"
+                disabled={!desktopState.isDesktop}
+                className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
+              >
+                保存源
+              </button>
+            </div>
+          </form>
         </div>
       </section>
     </div>

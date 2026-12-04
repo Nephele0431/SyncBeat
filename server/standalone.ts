@@ -4,6 +4,9 @@ import express from 'express';
 import { createSyncBeatApp, printServerUrls } from './createApp.ts';
 
 function resolveDistDir(): string {
+  if (process.env.SYNCBEAT_DIST_DIR) {
+    return path.resolve(process.env.SYNCBEAT_DIST_DIR);
+  }
   // When bundled as dist-server/server.cjs, __dirname points to <pkg>/dist-server
   const fromBundle =
     typeof __dirname !== 'undefined' ? path.resolve(__dirname, '..', 'dist') : '';

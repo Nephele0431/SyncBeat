@@ -549,6 +549,7 @@ export function useRoomSync(roomCode: string, role: ClientRole, deviceLabel?: st
     loading,
     authRequired,
     setAuthRequired,
+    hostToken,
     hasHostToken: Boolean(hostToken),
     verifyPasscode,
     setPasscode,

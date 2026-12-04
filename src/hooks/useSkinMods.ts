@@ -23,10 +23,24 @@ function syncModStylesToHead(mods: OverlaySkinMod[]): void {
   styleEl.textContent = combinedCss;
 }
 
+interface SkinModMutationResponse {
+  ok?: boolean;
+  mod?: OverlaySkinMod;
+  mods?: OverlaySkinMod[];
+  userModsDir?: string;
+  error?: string;
+}
+
 export function useSkinMods() {
   const [mods, setMods] = useState<OverlaySkinMod[]>([]);
   const [userModsDir, setUserModsDir] = useState('');
   const [loading, setLoading] = useState(true);
+
+  const applyList = useCallback((list: OverlaySkinMod[], dir?: string) => {
+    setMods(list);
+    if (typeof dir === 'string') setUserModsDir(dir);
+    syncModStylesToHead(list);
+  }, []);
 
   const reload = useCallback(async () => {
     setLoading(true);
@@ -38,16 +52,59 @@ export function useSkinMods() {
         userModsDir?: string;
       };
       const list = Array.isArray(data.mods) ? data.mods : [];
-      setMods(list);
-      setUserModsDir(typeof data.userModsDir === 'string' ? data.userModsDir : '');
-      syncModStylesToHead(list);
+      applyList(list, data.userModsDir);
       return list;
     } catch {
       return [];
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [applyList]);
+
+  const createTemplate = useCallback(
+    async (roomCode: string, hostToken?: string, preferredName?: string): Promise<OverlaySkinMod> => {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (hostToken) headers.Authorization = `Bearer ${hostToken}`;
+      const res = await fetch(`/api/rooms/${encodeURIComponent(roomCode)}/skin-mods/create-template`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ name: preferredName || '' }),
+      });
+      const data = (await res.json().catch(() => ({}))) as SkinModMutationResponse;
+      if (!res.ok || !data.mod) {
+        throw new Error(data.error || '生成自定义皮肤模板失败');
+      }
+      if (Array.isArray(data.mods)) {
+        applyList(data.mods, data.userModsDir);
+      }
+      return data.mod;
+    },
+    [applyList],
+  );
+
+  const importZip = useCallback(
+    async (roomCode: string, file: File, hostToken?: string): Promise<OverlaySkinMod> => {
+      if (file.size > 2 * 1024 * 1024) {
+        throw new Error('皮肤压缩包超过 2MB 限制');
+      }
+      const headers: Record<string, string> = { 'Content-Type': 'application/octet-stream' };
+      if (hostToken) headers.Authorization = `Bearer ${hostToken}`;
+      const res = await fetch(`/api/rooms/${encodeURIComponent(roomCode)}/skin-mods/import-zip`, {
+        method: 'POST',
+        headers,
+        body: file,
+      });
+      const data = (await res.json().catch(() => ({}))) as SkinModMutationResponse;
+      if (!res.ok || !data.mod) {
+        throw new Error(data.error || '导入皮肤压缩包失败');
+      }
+      if (Array.isArray(data.mods)) {
+        applyList(data.mods, data.userModsDir);
+      }
+      return data.mod;
+    },
+    [applyList],
+  );
 
   useEffect(() => {
     void reload();
@@ -58,5 +115,7 @@ export function useSkinMods() {
     userModsDir,
     loading,
     reload,
+    createTemplate,
+    importZip,
   };
 }

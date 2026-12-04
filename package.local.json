@@ -3,6 +3,11 @@
   "version": "1.0.0",
   "description": "音律直播台 · SyncBeat Live — 独立桌面客户端，融合网易云与B站音视频、账号登录、系统托盘后台播放、全局快捷键与OBS透明组件",
   "main": "electron/main.cjs",
+  "syncbeatUpdater": {
+    "githubRepo": "",
+    "mirrorPrefix": "",
+    "minShellVersion": "1.0.0"
+  },
   "scripts": {
     "desktop": "electron .",
     "build:exe": "electron-builder --win portable",
@@ -16,7 +21,15 @@
   "build": {
     "appId": "com.syncbeat.live",
     "productName": "SyncBeatLive",
-    "asar": false,
+    "asar": true,
+    "asarUnpack": [
+      "skin-mods/**"
+    ],
+    "compression": "maximum",
+    "electronLanguages": [
+      "zh-CN",
+      "en-US"
+    ],
     "directories": {
       "output": "release"
     },
@@ -25,7 +38,9 @@
       "dist-server/**/*",
       "electron/**/*",
       "skin-mods/**/*",
-      "package.json"
+      "package.json",
+      "!**/*.map",
+      "!**/*.d.ts"
     ],
     "win": {
       "target": [

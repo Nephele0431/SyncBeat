@@ -1,0 +1,22 @@
+{
+  "id": "my-custom-skin",
+  "name": "自定义皮肤模板（示例）",
+  "version": "1.0.0",
+  "author": "你的昵称",
+  "description": "复制本文件夹并改名（去掉开头的下划线 _），修改颜色变量与 skin.css 即可生效。",
+  "baseLayout": "glass",
+  "previewSwatch": "#38bdf8",
+  "tokens": {
+    "surfaceBg": "linear-gradient(135deg, rgba(15, 23, 42, 0.82) 0%, rgba(30, 41, 59, 0.78) 100%)",
+    "borderColor": "rgba(56, 189, 248, 0.45)",
+    "textPrimary": "#f8fafc",
+    "textSecondary": "rgba(226, 232, 240, 0.86)",
+    "textMuted": "rgba(148, 163, 184, 0.82)",
+    "dividerColor": "rgba(148, 163, 184, 0.24)",
+    "progressTrackBg": "rgba(148, 163, 184, 0.22)",
+    "accentColor": "#38bdf8",
+    "blurPx": 18,
+    "borderRadiusPx": 18,
+    "boxShadow": "0 14px 36px rgba(15, 23, 42, 0.42)"
+  }
+}

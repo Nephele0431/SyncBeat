@@ -11,6 +11,14 @@ const {
   powerSaveBlocker,
   shell,
 } = require('electron');
+const {
+  VALID_GITHUB_REPO,
+  checkForHotUpdate,
+  downloadAndStageHotUpdate,
+  resolveRuntimeBundle,
+  rollbackHotUpdate,
+  sanitizeMirrorPrefix,
+} = require('./updater.cjs');
 
 // Prevent transient upstream stream/network aborts from showing Electron's main-process crash dialog
 process.on('uncaughtException', (err) => {
@@ -31,6 +39,17 @@ if (!gotSingleLock) {
   app.quit();
 }
 
+const shellRootDir = path.resolve(__dirname, '..');
+const shellPackageMeta = (() => {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(shellRootDir, 'package.json'), 'utf8'));
+  } catch {
+    return { version: '1.0.0', syncbeatUpdater: {} };
+  }
+})();
+const shellVersion = String(shellPackageMeta.version || '1.0.0');
+const defaultUpdaterMeta = shellPackageMeta.syncbeatUpdater || {};
+
 let mainWindow = null;
 let tray = null;
 let httpServer = null;
@@ -38,11 +57,35 @@ let activeRoomManager = null;
 let serverPort = 13880;
 let powerBlockerId = null;
 let isQuitting = false;
+let activeRuntimeInfo = {
+  mode: 'bundled',
+  appVersion: shellVersion,
+  shellVersion,
+};
 
 const desktopPrefs = {
   alwaysOnTop: false,
   closeToTray: true,
   globalHotkeysEnabled: true,
+  githubRepo: String(defaultUpdaterMeta.githubRepo || '').trim(),
+  mirrorPrefix: sanitizeMirrorPrefix(defaultUpdaterMeta.mirrorPrefix || ''),
+  autoCheckUpdates: true,
+};
+
+let pendingManifest = null;
+let updateState = {
+  status: 'idle', // idle | checking | up-to-date | available | downloading | ready-to-restart | shell-update-required | error
+  currentAppVersion: shellVersion,
+  shellVersion,
+  runtimeMode: 'bundled',
+  latestVersion: '',
+  minShellVersion: '',
+  bundleSize: 0,
+  downloadPercent: 0,
+  releaseNotes: '',
+  releasePageUrl: '',
+  message: '',
+  checkedAt: 0,
 };
 
 function ensureWritableDir(dir) {
@@ -82,6 +125,15 @@ function loadDesktopPrefs() {
       if (typeof parsed.globalHotkeysEnabled === 'boolean') {
         desktopPrefs.globalHotkeysEnabled = parsed.globalHotkeysEnabled;
       }
+      if (typeof parsed.githubRepo === 'string' && parsed.githubRepo.trim()) {
+        desktopPrefs.githubRepo = parsed.githubRepo.trim();
+      }
+      if (typeof parsed.mirrorPrefix === 'string') {
+        desktopPrefs.mirrorPrefix = sanitizeMirrorPrefix(parsed.mirrorPrefix);
+      }
+      if (typeof parsed.autoCheckUpdates === 'boolean') {
+        desktopPrefs.autoCheckUpdates = parsed.autoCheckUpdates;
+      }
     }
   } catch {
     // use defaults
@@ -111,6 +163,17 @@ function getPublicDesktopState() {
       togglePlay: 'Ctrl+Alt+P',
       toggleMute: 'Ctrl+Alt+M',
     },
+    updaterConfig: {
+      githubRepo: desktopPrefs.githubRepo,
+      mirrorPrefix: desktopPrefs.mirrorPrefix,
+      autoCheckUpdates: desktopPrefs.autoCheckUpdates,
+    },
+    updateState: {
+      ...updateState,
+      currentAppVersion: activeRuntimeInfo.appVersion,
+      shellVersion: activeRuntimeInfo.shellVersion,
+      runtimeMode: activeRuntimeInfo.mode,
+    },
   };
 }
 
@@ -138,8 +201,144 @@ function registerHotkeys() {
   }
 }
 
+async function runUpdateCheck(silent = false) {
+  if (!desktopPrefs.githubRepo) {
+    if (!silent) {
+      updateState = {
+        ...updateState,
+        status: 'error',
+        message: '尚未配置 GitHub 仓库地址（如 用户名/仓库名），请先在下方填写并保存',
+        checkedAt: Date.now(),
+      };
+      broadcastDesktopState();
+    }
+    return getPublicDesktopState();
+  }
+
+  updateState = {
+    ...updateState,
+    status: 'checking',
+    message: '正在连接 GitHub Releases 检查最新版本...',
+  };
+  broadcastDesktopState();
+
+  try {
+    const result = await checkForHotUpdate({
+      githubRepo: desktopPrefs.githubRepo,
+      mirrorPrefix: desktopPrefs.mirrorPrefix,
+      currentAppVersion: activeRuntimeInfo.appVersion,
+      shellVersion: activeRuntimeInfo.shellVersion,
+    });
+    pendingManifest = result.manifest || null;
+
+    if (result.status === 'up-to-date') {
+      updateState = {
+        ...updateState,
+        status: 'up-to-date',
+        latestVersion: result.latestVersion,
+        releaseNotes: result.releaseNotes,
+        releasePageUrl: result.releasePageUrl,
+        message: `当前已是最新版本 v${activeRuntimeInfo.appVersion}`,
+        checkedAt: Date.now(),
+      };
+    } else if (result.status === 'shell-update-required') {
+      updateState = {
+        ...updateState,
+        status: 'shell-update-required',
+        latestVersion: result.latestVersion,
+        minShellVersion: result.minShellVersion || '',
+        releaseNotes: result.releaseNotes,
+        releasePageUrl: result.releasePageUrl,
+        message: `新版本 v${result.latestVersion} 需要桌面外壳 >= v${result.minShellVersion}，请下载最新安装包`,
+        checkedAt: Date.now(),
+      };
+    } else {
+      const sizeMb = result.bundleSize ? `（约 ${(result.bundleSize / 1024 / 1024).toFixed(2)} MB）` : '';
+      updateState = {
+        ...updateState,
+        status: 'available',
+        latestVersion: result.latestVersion,
+        minShellVersion: result.minShellVersion || '',
+        bundleSize: result.bundleSize || 0,
+        releaseNotes: result.releaseNotes,
+        releasePageUrl: result.releasePageUrl,
+        message: `发现新版本 v${result.latestVersion}${sizeMb}，支持轻量热更新`,
+        checkedAt: Date.now(),
+      };
+    }
+  } catch (err) {
+    if (!silent) {
+      updateState = {
+        ...updateState,
+        status: 'error',
+        message: err instanceof Error ? err.message : '检查更新失败，请检查网络或配置加速镜像',
+        checkedAt: Date.now(),
+      };
+    } else {
+      updateState = { ...updateState, status: 'idle', message: '' };
+    }
+  }
+  broadcastDesktopState();
+  return getPublicDesktopState();
+}
+
+async function runDownloadHotUpdate() {
+  if (!pendingManifest) {
+    await runUpdateCheck(false);
+  }
+  if (!pendingManifest || updateState.status !== 'available') {
+    return getPublicDesktopState();
+  }
+
+  updateState = {
+    ...updateState,
+    status: 'downloading',
+    downloadPercent: 0,
+    message: `正在下载热更新包 v${pendingManifest.version}...`,
+  };
+  broadcastDesktopState();
+
+  try {
+    let lastEmit = 0;
+    const staged = await downloadAndStageHotUpdate({
+      githubRepo: desktopPrefs.githubRepo,
+      mirrorPrefix: desktopPrefs.mirrorPrefix,
+      manifest: pendingManifest,
+      dataDir,
+      onProgress: (percent) => {
+        const now = Date.now();
+        if (percent === 100 || now - lastEmit > 160) {
+          lastEmit = now;
+          updateState = {
+            ...updateState,
+            status: 'downloading',
+            downloadPercent: percent,
+            message: `正在下载并校验热更新包（${percent}%）...`,
+          };
+          broadcastDesktopState();
+        }
+      },
+    });
+    updateState = {
+      ...updateState,
+      status: 'ready-to-restart',
+      downloadPercent: 100,
+      latestVersion: staged.version,
+      message: `热更新 v${staged.version} 已下载并通过 SHA-256 校验，点击重启立即生效`,
+    };
+  } catch (err) {
+    updateState = {
+      ...updateState,
+      status: 'error',
+      downloadPercent: 0,
+      message: err instanceof Error ? err.message : '下载热更新失败',
+    };
+  }
+  broadcastDesktopState();
+  return getPublicDesktopState();
+}
+
 function createTrayIconImage() {
-  // Crisp rose-accented 16x16 PNG data URI (no external file dependency)
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
     <rect width="32" height="32" rx="8" fill="#e11d48"/>
     <circle cx="16" cy="16" r="8" fill="none" stroke="#ffffff" stroke-width="2.5"/>
@@ -187,6 +386,16 @@ function updateTrayMenu() {
       },
     },
     {
+      label: '检查热更新',
+      click: () => {
+        if (mainWindow) {
+          mainWindow.show();
+          mainWindow.focus();
+        }
+        void runUpdateCheck(false);
+      },
+    },
+    {
       label: '打开便携数据目录',
       click: () => void shell.openPath(dataDir),
     },
@@ -208,7 +417,7 @@ function updateTrayMenu() {
 
 function setupTray() {
   tray = new Tray(createTrayIconImage());
-  tray.setToolTip('音律直播台 · SyncBeat Live');
+  tray.setToolTip(`音律直播台 · SyncBeat Live v${activeRuntimeInfo.appVersion}`);
   tray.on('double-click', () => {
     if (mainWindow) {
       mainWindow.show();
@@ -280,6 +489,81 @@ function setupIpcHandlers() {
     await shell.openPath(skinModsDir);
     return true;
   });
+
+  ipcMain.handle('desktop:save-updater-config', (_event, cfg) => {
+    if (cfg && typeof cfg === 'object') {
+      if (typeof cfg.githubRepo === 'string') {
+        const trimmed = cfg.githubRepo.trim();
+        if (!trimmed || VALID_GITHUB_REPO.test(trimmed)) {
+          desktopPrefs.githubRepo = trimmed;
+        }
+      }
+      if (typeof cfg.mirrorPrefix === 'string') {
+        desktopPrefs.mirrorPrefix = sanitizeMirrorPrefix(cfg.mirrorPrefix);
+      }
+      if (typeof cfg.autoCheckUpdates === 'boolean') {
+        desktopPrefs.autoCheckUpdates = cfg.autoCheckUpdates;
+      }
+      saveDesktopPrefs();
+      broadcastDesktopState();
+    }
+    return getPublicDesktopState();
+  });
+
+  ipcMain.handle('desktop:check-for-updates', () => runUpdateCheck(false));
+  ipcMain.handle('desktop:download-hot-update', () => runDownloadHotUpdate());
+
+  ipcMain.handle('desktop:apply-hot-update', () => {
+    isQuitting = true;
+    if (activeRoomManager && typeof activeRoomManager.flushPersist === 'function') {
+      activeRoomManager.flushPersist();
+    }
+    app.relaunch();
+    app.exit(0);
+    return true;
+  });
+
+  ipcMain.handle('desktop:open-external-url', async (_event, url) => {
+    try {
+      const parsed = new URL(String(url || ''));
+      if (parsed.protocol === 'https:') {
+        await shell.openExternal(parsed.toString());
+        return true;
+      }
+    } catch {
+      // ignore invalid URL
+    }
+    return false;
+  });
+}
+
+async function startEmbeddedServerWithRollback(preferredPort) {
+  let runtime = resolveRuntimeBundle(shellRootDir, dataDir, shellVersion);
+
+  const bootFrom = async (rt) => {
+    process.env.SYNCBEAT_DIST_DIR = rt.distDir;
+    process.env.SYNCBEAT_BUILTIN_SKIN_MODS_DIR = rt.builtinSkinModsDir;
+    const { startStandaloneServer } = require(rt.serverEntry);
+    const started = await startStandaloneServer(preferredPort);
+    activeRuntimeInfo = {
+      mode: rt.mode,
+      appVersion: rt.appVersion,
+      shellVersion: rt.shellVersion,
+    };
+    return started;
+  };
+
+  try {
+    return await bootFrom(runtime);
+  } catch (err) {
+    if (runtime.mode === 'hot-updated') {
+      console.error('[SyncBeat Main] Hot-updated bundle failed to start, rolling back:', err);
+      rollbackHotUpdate(dataDir);
+      runtime = resolveRuntimeBundle(shellRootDir, dataDir, shellVersion);
+      return await bootFrom(runtime);
+    }
+    throw err;
+  }
 }
 
 async function bootDesktopApp() {
@@ -289,9 +573,8 @@ async function bootDesktopApp() {
   // Prevent OS from suspending background music/danmaku while gaming
   powerBlockerId = powerSaveBlocker.start('prevent-app-suspension');
 
-  const { startStandaloneServer } = require(path.join(__dirname, '..', 'dist-server', 'server.cjs'));
   const preferredPort = Number(process.env.PORT || 13880);
-  const { server, port, roomManager } = await startStandaloneServer(preferredPort);
+  const { server, port, roomManager } = await startEmbeddedServerWithRollback(preferredPort);
   httpServer = server;
   activeRoomManager = roomManager;
   serverPort = port;
@@ -340,6 +623,13 @@ async function bootDesktopApp() {
   });
 
   await mainWindow.loadURL(`http://127.0.0.1:${port}`);
+
+  // Silently check for hot updates 5s after startup when configured
+  if (desktopPrefs.autoCheckUpdates && desktopPrefs.githubRepo) {
+    setTimeout(() => {
+      void runUpdateCheck(true);
+    }, 5000);
+  }
 }
 
 app.on('second-instance', () => {

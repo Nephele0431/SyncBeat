@@ -119,10 +119,15 @@ export function ObsOverlayRenderer({
           )}
           <div className="flex-1 min-w-0">
             <div className="flex items-baseline justify-between gap-3">
-              <p className="text-sm font-semibold truncate" style={primaryTextStyle}>
+              <p
+                data-skin-role="title"
+                className="text-sm font-semibold truncate"
+                style={primaryTextStyle}
+              >
                 {track ? track.title : '等待观众发送「点歌」指令'}
               </p>
               <span
+                data-skin-role="meta"
                 className="text-xs font-mono tabular-nums text-slate-300 shrink-0"
                 style={mutedStyle}
               >
@@ -130,6 +135,7 @@ export function ObsOverlayRenderer({
               </span>
             </div>
             <div
+              data-skin-role="artist"
               className="flex items-center justify-between gap-2 text-xs text-slate-300/85 mt-0.5"
               style={secondaryStyle}
             >
@@ -143,6 +149,7 @@ export function ObsOverlayRenderer({
               )}
             </div>
             <div
+              data-skin-role="progress-track"
               className="w-full h-1 bg-white/15 rounded-full overflow-hidden mt-2"
               style={trackBgStyle}
             >
@@ -184,6 +191,7 @@ export function ObsOverlayRenderer({
           </div>
           <div className="flex-1 min-w-0">
             <div
+              data-skin-role="meta"
               className="text-xs text-slate-300/80 flex items-center gap-1.5"
               style={mutedStyle}
             >
@@ -195,14 +203,23 @@ export function ObsOverlayRenderer({
                 </>
               )}
             </div>
-            <h3 className="text-base font-semibold truncate mt-0.5" style={primaryTextStyle}>
+            <h3
+              data-skin-role="title"
+              className="text-base font-semibold truncate mt-0.5"
+              style={primaryTextStyle}
+            >
               {track ? track.title : '暂无播放曲目'}
             </h3>
-            <p className="text-xs text-slate-300 truncate" style={secondaryStyle}>
+            <p
+              data-skin-role="artist"
+              className="text-xs text-slate-300 truncate"
+              style={secondaryStyle}
+            >
               {track ? track.artist : '发送点歌指令加入队列'}
             </p>
             <div className="flex items-center gap-2 mt-2">
               <div
+                data-skin-role="progress-track"
                 className="flex-1 h-1 bg-white/15 rounded-full overflow-hidden"
                 style={trackBgStyle}
               >
@@ -223,7 +240,11 @@ export function ObsOverlayRenderer({
         </div>
 
         {overlay.showUpcoming && upcoming.length > 0 && (
-          <div className="mt-3.5 pt-3 border-t border-white/10 space-y-1.5" style={dividerStyle}>
+          <div
+            data-skin-role="queue"
+            className="mt-3.5 pt-3 border-t border-white/10 space-y-1.5"
+            style={dividerStyle}
+          >
             <div className="text-[11px] text-slate-400" style={mutedStyle}>
               即将播放 · 队列共 {queue.length} 首
             </div>
@@ -290,7 +311,7 @@ export function ObsOverlayRenderer({
             </div>
           )}
           <div className="absolute inset-x-0 bottom-0 p-3.5 bg-gradient-to-t from-black/85 via-black/45 to-transparent text-white">
-            <div className="text-[11px] text-slate-300 flex items-center gap-1.5">
+            <div data-skin-role="meta" className="text-[11px] text-slate-300 flex items-center gap-1.5">
               <span>{track ? formatSourceLabel(track.source) : 'MV 直播视窗'}</span>
               {overlay.showRequester && track && (
                 <>
@@ -299,11 +320,14 @@ export function ObsOverlayRenderer({
                 </>
               )}
             </div>
-            <h3 className="text-sm font-semibold truncate mt-0.5">
+            <h3 data-skin-role="title" className="text-sm font-semibold truncate mt-0.5">
               {track ? track.title : '等待点播 B站视频 / 网易云歌曲'}
             </h3>
             <div className="flex items-center gap-2 mt-2">
-              <div className="flex-1 h-1 bg-white/20 rounded-full overflow-hidden">
+              <div
+                data-skin-role="progress-track"
+                className="flex-1 h-1 bg-white/20 rounded-full overflow-hidden"
+              >
                 <div
                   data-skin-role="progress-fill"
                   className="h-full rounded-full transition-[width] duration-500"
@@ -318,6 +342,7 @@ export function ObsOverlayRenderer({
         </div>
         {overlay.showUpcoming && upcoming.length > 0 && (
           <div
+            data-skin-role="queue"
             className="px-3.5 py-2.5 space-y-1 border-t border-white/10"
             style={dividerStyle}
           >
@@ -365,6 +390,7 @@ export function ObsOverlayRenderer({
         )}
         <div className="flex-1 min-w-0">
           <div
+            data-skin-role="meta"
             className="flex items-center justify-between gap-2 text-[11px] text-slate-300/85"
             style={mutedStyle}
           >
@@ -376,16 +402,25 @@ export function ObsOverlayRenderer({
               {formatDuration(displayPos)} / {formatDuration(totalDur)}
             </span>
           </div>
-          <h3 className="text-base font-semibold truncate mt-0.5" style={primaryTextStyle}>
+          <h3
+            data-skin-role="title"
+            className="text-base font-semibold truncate mt-0.5"
+            style={primaryTextStyle}
+          >
             {track ? track.title : '发送「点歌 歌名」加入点歌单'}
           </h3>
-          <p className="text-xs text-slate-300 truncate" style={secondaryStyle}>
+          <p
+            data-skin-role="artist"
+            className="text-xs text-slate-300 truncate"
+            style={secondaryStyle}
+          >
             {track ? track.artist : '支持网易云与 B站音视频'}
           </p>
         </div>
       </div>
 
       <div
+        data-skin-role="progress-track"
         className="w-full h-1.5 bg-white/12 rounded-full overflow-hidden mt-3"
         style={trackBgStyle}
       >
@@ -397,7 +432,11 @@ export function ObsOverlayRenderer({
       </div>
 
       {overlay.showUpcoming && (
-        <div className="mt-3.5 pt-3 border-t border-white/10" style={dividerStyle}>
+        <div
+          data-skin-role="queue"
+          className="mt-3.5 pt-3 border-t border-white/10"
+          style={dividerStyle}
+        >
           <div
             className="flex items-center justify-between text-[11px] text-slate-400 mb-2"
             style={mutedStyle}

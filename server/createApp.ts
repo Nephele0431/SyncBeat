@@ -16,7 +16,12 @@ import {
   verifyNetEaseCookie,
 } from './mediaProviders.ts';
 import { RoomManager, sanitizeRoomCode } from './roomManager.ts';
-import { loadAllSkinMods } from './skinMods.ts';
+import {
+  createSkinModTemplate,
+  ensureUserSkinModsFolder,
+  importSkinModFromZip,
+  loadAllSkinMods,
+} from './skinMods.ts';
 
 export interface SyncBeatAppBundle {
   app: express.Express;
@@ -29,6 +34,7 @@ export function createSyncBeatApp(): SyncBeatAppBundle {
   app.use(express.json({ limit: '1mb' }));
 
   const roomManager = new RoomManager();
+  ensureUserSkinModsFolder();
 
   function requireHost(req: express.Request, res: express.Response): string | null {
     const code = sanitizeRoomCode(String(req.params.roomCode || 'STUDIO-01'));
@@ -53,6 +59,52 @@ export function createSyncBeatApp(): SyncBeatAppBundle {
       userModsDir: result.userModsDir,
     });
   });
+
+  app.post('/api/rooms/:roomCode/skin-mods/create-template', (req, res) => {
+    const code = requireHost(req, res);
+    if (!code) return;
+    try {
+      const preferredName =
+        typeof req.body?.name === 'string' ? req.body.name : undefined;
+      const created = createSkinModTemplate(preferredName);
+      res.json({
+        ok: true,
+        mod: created.mod,
+        mods: created.mods,
+        userModsDir: created.userModsDir,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : '生成皮肤模板失败',
+      });
+    }
+  });
+
+  app.post(
+    '/api/rooms/:roomCode/skin-mods/import-zip',
+    express.raw({ type: ['application/zip', 'application/octet-stream', 'application/x-zip-compressed'], limit: '2mb' }),
+    (req, res) => {
+      const code = requireHost(req, res);
+      if (!code) return;
+      try {
+        if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+          res.status(400).json({ error: '缺少压缩包数据，请选择有效的 .zip 文件' });
+          return;
+        }
+        const imported = importSkinModFromZip(req.body);
+        res.json({
+          ok: true,
+          mod: imported.mod,
+          mods: imported.mods,
+          userModsDir: imported.userModsDir,
+        });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : '导入皮肤 Mod 失败',
+        });
+      }
+    },
+  );
 
   app.get('/api/rooms/:roomCode', (req, res) => {
     const code = sanitizeRoomCode(req.params.roomCode);

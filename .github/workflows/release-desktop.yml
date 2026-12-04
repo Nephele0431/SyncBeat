@@ -10,6 +10,56 @@ permissions:
   contents: write
 
 jobs:
+  build-hot-update:
+    name: Build Lightweight Hot-Update Bundle (~2MB)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      - name: Normalize package.json versions for public npm registry
+        shell: bash
+        run: |
+          node -e '
+            const fs = require("fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            if (pkg.dependencies?.vite?.startsWith("^8.")) pkg.dependencies.vite = "^6.3.5";
+            if (pkg.dependencies?.["@vitejs/plugin-react"]?.startsWith("^6.")) pkg.dependencies["@vitejs/plugin-react"] = "^4.5.2";
+            if (pkg.devDependencies?.typescript?.startsWith("^7.")) pkg.devDependencies.typescript = "^5.8.3";
+            fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2));
+          '
+
+      - name: Build web frontend, embedded server, and hot-update bundle
+        shell: bash
+        env:
+          SYNCBEAT_RELEASE_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
+          node scripts/build-hot-update.mjs
+
+      - name: Upload hot-update bundle artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: SyncBeat-Live-HotUpdate
+          path: |
+            release-hot-update/syncbeat-app-bundle.zip
+            release-hot-update/hot-update-manifest.json
+          if-no-files-found: error
+
+      - name: Publish hot-update bundle to GitHub Release (on version tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v3
+        with:
+          files: |
+            release-hot-update/syncbeat-app-bundle.zip
+            release-hot-update/hot-update-manifest.json
+
   build-desktop:
     name: Build (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -55,6 +105,9 @@ jobs:
 
       - name: Stage isolated Electron desktop build workspace
         shell: bash
+        env:
+          GITHUB_REPO: ${{ github.repository }}
+          TAG_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
         run: |
           rm -rf .desktop-build
           mkdir -p .desktop-build
@@ -63,6 +116,18 @@ jobs:
           cp -R electron .desktop-build/electron
           cp -R skin-mods .desktop-build/skin-mods
           cp package.local.json .desktop-build/package.json
+          node -e '
+            const fs = require("fs");
+            const p = ".desktop-build/package.json";
+            const pkg = JSON.parse(fs.readFileSync(p, "utf8"));
+            const tag = (process.env.TAG_VERSION || "").replace(/^v/i, "");
+            if (/^\d+\.\d+\.\d+/.test(tag)) pkg.version = tag;
+            pkg.syncbeatUpdater = {
+              ...(pkg.syncbeatUpdater || {}),
+              githubRepo: process.env.GITHUB_REPO || pkg.syncbeatUpdater?.githubRepo || "",
+            };
+            fs.writeFileSync(p, JSON.stringify(pkg, null, 2));
+          '
 
       - name: Package Electron standalone client
         working-directory: .desktop-build

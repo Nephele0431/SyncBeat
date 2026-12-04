@@ -1,0 +1,54 @@
+/*
+ * 音律直播台 · OBS 皮肤 Mod 样式模板 (skin.css)
+ * ============================================================
+ * 使用方式：
+ *   1. 复制整个 _template-custom-skin 文件夹，并重命名为你的皮肤 ID
+ *      （仅允许英文字母、数字、-、_，且不能以 _ 开头，例如：cyber-neon）
+ *   2. 将 manifest.json 中的 "id" 改为完全一致的名称（例如 "cyber-neon"）
+ *   3. 将下方选择器中的 "my-custom-skin" 替换为你的皮肤 ID
+ *   4. 在客户端「OBS 透明组件」页点击「刷新 Mod」即可实时预览！
+ *
+ * 可用元素钩子（data-skin-role）：
+ *   [data-skin-mod="你的ID"]                                  -> 外层主容器卡片
+ *   [data-skin-mod="你的ID"] [data-skin-role="cover"]         -> 专辑 / 视频封面容器
+ *   [data-skin-mod="你的ID"] [data-skin-role="meta"]          -> 音源标签 / 点歌人 / 时间信息行
+ *   [data-skin-mod="你的ID"] [data-skin-role="title"]         -> 当前播放歌曲标题
+ *   [data-skin-mod="你的ID"] [data-skin-role="artist"]        -> 歌手 / UP主名称
+ *   [data-skin-mod="你的ID"] [data-skin-role="progress-track"]-> 进度条底槽
+ *   [data-skin-mod="你的ID"] [data-skin-role="progress-fill"] -> 进度条高亮填充条
+ *   [data-skin-mod="你的ID"] [data-skin-role="queue"]         -> 待播队列容器区域
+ *   [data-skin-mod="你的ID"] [data-skin-role="queue-item"]    -> 待播队列单条歌曲行
+ * ============================================================
+ */
+
+/* 外层容器：可自定义毛玻璃、背景纹理、边框发光、字体等 */
+[data-skin-mod="my-custom-skin"] {
+  position: relative;
+  backdrop-filter: blur(18px) saturate(150%);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
+}
+
+/* 封面装饰：圆角、描边或阴影 */
+[data-skin-mod="my-custom-skin"] [data-skin-role="cover"] {
+  box-shadow: 0 6px 18px rgba(56, 189, 248, 0.25);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+}
+
+/* 歌曲标题样式：可调整字重、文字阴影 */
+[data-skin-mod="my-custom-skin"] [data-skin-role="title"] {
+  letter-spacing: 0.01em;
+  text-shadow: 0 1px 6px rgba(15, 23, 42, 0.35);
+}
+
+/* 进度条填充：支持渐变色与发光效果 */
+[data-skin-mod="my-custom-skin"] [data-skin-role="progress-fill"] {
+  background: linear-gradient(90deg, #0284c7 0%, #38bdf8 60%, #7dd3fc 100%) !important;
+  box-shadow: 0 0 10px rgba(56, 189, 248, 0.5);
+}
+
+/* 待播队列单行样式：可做成半透明胶囊或分割线风格 */
+[data-skin-mod="my-custom-skin"] [data-skin-role="queue-item"] {
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
+}

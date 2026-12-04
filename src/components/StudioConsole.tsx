@@ -6,6 +6,7 @@ import {
   Copy,
   Disc3,
   ExternalLink,
+  FilePlus2,
   FolderOpen,
   Gift,
   Layers,
@@ -24,6 +25,7 @@ import {
   Sun,
   Trash2,
   Unplug,
+  Upload,
   UserCheck,
 } from 'lucide-react';
 import { useCallback, useRef, useState } from 'react';
@@ -124,6 +126,43 @@ export function StudioConsole({
 
   const desktop = useDesktopBridge(handleDesktopCommand);
   const skinMods = useSkinMods();
+  const skinModZipInputRef = useRef<HTMLInputElement | null>(null);
+  const [skinModBusy, setSkinModBusy] = useState(false);
+
+  const handleCreateSkinTemplate = async () => {
+    setSkinModBusy(true);
+    try {
+      const created = await skinMods.createTemplate(roomCode, sync.hostToken);
+      await sync.updateOverlay({
+        skin: created.id,
+        ...(created.tokens.accentColor ? { accentColor: created.tokens.accentColor } : {}),
+      });
+      notify(`已生成皮肤模板「${created.id}」并应用，可在皮肤目录直接编辑 manifest.json 与 skin.css`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '生成皮肤模板失败');
+    } finally {
+      setSkinModBusy(false);
+    }
+  };
+
+  const handleImportSkinZip = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setSkinModBusy(true);
+    try {
+      const imported = await skinMods.importZip(roomCode, file, sync.hostToken);
+      await sync.updateOverlay({
+        skin: imported.id,
+        ...(imported.tokens.accentColor ? { accentColor: imported.tokens.accentColor } : {}),
+      });
+      notify(`已导入并应用皮肤 Mod：${imported.name}（${imported.id}）`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '导入皮肤 Mod 失败');
+    } finally {
+      setSkinModBusy(false);
+      e.target.value = '';
+    }
+  };
 
   const handleSearch = async (e?: React.FormEvent, overrideQuery?: string) => {
     if (e) e.preventDefault();
@@ -253,6 +292,7 @@ export function StudioConsole({
           desktopState={desktop.desktopState}
           roomCode={headerRoomId}
           onToggleAlwaysOnTop={() => void desktop.setAlwaysOnTop(!desktop.desktopState.alwaysOnTop)}
+          onOpenUpdater={() => setActiveTab('portability')}
           onMinimize={() => void desktop.minimize()}
           onToggleMaximize={() => void desktop.toggleMaximize()}
           onClose={() => void desktop.closeWindow()}
@@ -1363,11 +1403,36 @@ export function StudioConsole({
 
                     {/* Custom Skin Mods Section */}
                     <div className="space-y-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <label className="text-xs font-medium text-slate-600 dark:text-slate-400">
                           自定义皮肤 Mod（{skinMods.mods.length} 个已加载）
                         </label>
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={skinModBusy}
+                            onClick={() => skinModZipInputRef.current?.click()}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md border border-purple-200 dark:border-purple-800/70 bg-purple-50/70 dark:bg-purple-950/30 text-purple-700 dark:text-purple-300 hover:bg-purple-100/70 dark:hover:bg-purple-900/40 transition-colors whitespace-nowrap disabled:opacity-50"
+                          >
+                            <Upload className="w-3 h-3" />
+                            导入 Mod (.zip)
+                          </button>
+                          <input
+                            ref={skinModZipInputRef}
+                            type="file"
+                            accept=".zip,application/zip,application/x-zip-compressed"
+                            onChange={(e) => void handleImportSkinZip(e)}
+                            className="hidden"
+                          />
+                          <button
+                            type="button"
+                            disabled={skinModBusy}
+                            onClick={() => void handleCreateSkinTemplate()}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap disabled:opacity-50"
+                          >
+                            <FilePlus2 className="w-3 h-3" />
+                            生成模板
+                          </button>
                           <button
                             type="button"
                             onClick={() =>
@@ -1387,7 +1452,7 @@ export function StudioConsole({
                                 void desktop.openSkinModsFolder();
                               } else {
                                 notify(
-                                  `Mod 文件夹路径：${skinMods.userModsDir || 'skin-mods/'}（将皮肤子文件夹放入后点击刷新）`,
+                                  `Mod 文件夹路径：${skinMods.userModsDir || 'skin-mods/'}（内含 README.md 与 _template-custom-skin 模板）`,
                                 );
                               }
                             }}
@@ -1401,7 +1466,7 @@ export function StudioConsole({
 
                       {skinMods.mods.length === 0 ? (
                         <div className="p-3 rounded-lg border border-dashed border-slate-200 dark:border-slate-700 text-xs text-slate-500 dark:text-slate-400">
-                          暂未检测到皮肤 Mod，将包含 manifest.json 与 skin.css 的文件夹放入 skin-mods/ 后点击「刷新 Mod」。
+                          暂未检测到皮肤 Mod，可点击上方「导入 Mod (.zip)」直接安装，或点击「生成模板」创建专属皮肤。
                         </div>
                       ) : (
                         <div className="space-y-2">
@@ -1452,8 +1517,10 @@ export function StudioConsole({
                           })}
                         </div>
                       )}
-                      <p className="text-[11px] text-slate-400 dark:text-slate-500 font-mono truncate">
-                        目录规范：skin-mods/&lt;皮肤名&gt;/manifest.json + skin.css
+                      <p className="text-[11px] text-slate-400 dark:text-slate-500 leading-relaxed">
+                        皮肤目录已内置 <span className="font-mono">README.md</span> 完整字段说明与{' '}
+                        <span className="font-mono">_template-custom-skin/</span> 参考模板，支持一键导入{' '}
+                        <span className="font-mono">.zip</span> 或手动编辑后点击刷新。
                       </p>
                     </div>
 
@@ -1575,6 +1642,11 @@ export function StudioConsole({
                   onSetCloseToTray={desktop.setCloseToTray}
                   onSetGlobalHotkeys={desktop.setGlobalHotkeys}
                   onOpenDataFolder={desktop.openDataFolder}
+                  onSaveUpdaterConfig={desktop.saveUpdaterConfig}
+                  onCheckForUpdates={desktop.checkForUpdates}
+                  onDownloadHotUpdate={desktop.downloadHotUpdate}
+                  onApplyHotUpdate={desktop.applyHotUpdate}
+                  onOpenExternalUrl={desktop.openExternalUrl}
                   onSetPasscode={sync.setPasscode}
                   onExportConfig={sync.exportConfig}
                   onImportConfig={sync.importConfig}
