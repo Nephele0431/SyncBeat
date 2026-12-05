@@ -136,6 +136,8 @@ export function createDefaultRules(): RequestRuleConfig {
     blacklistKeywords: ['广告', '违规测试'],
     allowRequesterSkip: true,
     idleAutoPlay: true,
+    danmakuKeywordFilterOnly: true,
+    danmakuCaptureKeywords: [],
   };
 }
 
@@ -322,6 +324,7 @@ export class RoomManager {
         onDanmaku: (msg) => {
           void this.handleIncomingDanmaku(room, msg.username, msg.content, msg.uid, msg.guardLevel);
         },
+        shouldCaptureDanmaku: (content) => this.shouldCaptureDanmaku(room, content),
         onGift: (gift) => {
           this.handleIncomingGift(room, gift.username, gift.uid, gift.giftName, gift.num, gift.totalCoinYuan);
         },
@@ -706,12 +709,13 @@ export class RoomManager {
         };
       }
 
-      // Duplicate check
-      const duplicate =
-        room.state.playback.currentTrack?.sourceId === item.sourceId ||
-        room.state.queue.some((t) => t.sourceId === item.sourceId && t.source === item.source);
-      if (duplicate) {
-        return { ok: false, message: `《${item.title}》已在播放或队列中` };
+      // Duplicate check: allow requesting the currently playing song so it replays after finishing,
+      // but still prevent duplicate entries already waiting in the queue
+      const duplicateInQueue = room.state.queue.some(
+        (t) => t.sourceId === item.sourceId && t.source === item.source,
+      );
+      if (duplicateInQueue) {
+        return { ok: false, message: `《${item.title}》已在待播队列中` };
       }
 
       // Per-user limit check
@@ -771,8 +775,16 @@ export class RoomManager {
 
     this.schedulePersist();
 
+    const current = room.state.playback.currentTrack;
+    const isSameAsPlaying = Boolean(
+      current &&
+        !current.isIdleTrack &&
+        current.sourceId === track.sourceId &&
+        current.source === track.source,
+    );
+
     // Auto-start if nothing is playing or an idle track is playing
-    if (!room.state.playback.currentTrack || room.state.playback.currentTrack.isIdleTrack) {
+    if (!current || current.isIdleTrack) {
       await this.playNext(rawCode);
     } else {
       this.broadcast(room, { type: 'queue:update', payload: room.state.queue });
@@ -781,8 +793,12 @@ export class RoomManager {
     return {
       ok: true,
       message: track.pinned
-        ? `已置顶加入队列：《${track.title}》`
-        : `已加入点歌队列：《${track.title}》`,
+        ? isSameAsPlaying
+          ? `已置顶加入队列：《${track.title}》（当前曲目播完后再次播放）`
+          : `已置顶加入队列：《${track.title}》`
+        : isSameAsPlaying
+          ? `已加入点歌队列：《${track.title}》（当前曲目播完后再次播放）`
+          : `已加入点歌队列：《${track.title}》`,
       track,
     };
   }
@@ -1043,6 +1059,62 @@ export class RoomManager {
     return room.state;
   }
 
+  mutateIdlePlaylist(
+    rawCode: string,
+    action: 'moveUp' | 'moveDown' | 'moveToTop' | 'reorder' | 'shuffle',
+    payload?: { trackId?: string; fromIndex?: number; toIndex?: number },
+  ): RoomState {
+    const room = this.getOrCreateRoom(rawCode);
+    const list = room.state.idlePlaylist;
+
+    if (action === 'shuffle') {
+      if (list.length > 1) {
+        const beforeOrder = list.map((t) => t.id).join(',');
+        for (let i = list.length - 1; i > 0; i--) {
+          const j = crypto.randomInt(i + 1);
+          [list[i], list[j]] = [list[j], list[i]];
+        }
+        if (list.map((t) => t.id).join(',') === beforeOrder) {
+          [list[0], list[1]] = [list[1], list[0]];
+        }
+      }
+    } else if (action === 'reorder') {
+      const from = payload?.fromIndex;
+      const to = payload?.toIndex;
+      if (
+        typeof from === 'number' &&
+        typeof to === 'number' &&
+        Number.isInteger(from) &&
+        Number.isInteger(to) &&
+        from >= 0 &&
+        from < list.length &&
+        to >= 0 &&
+        to < list.length &&
+        from !== to
+      ) {
+        const [moved] = list.splice(from, 1);
+        list.splice(to, 0, moved);
+      }
+    } else if (payload?.trackId) {
+      const idx = list.findIndex((t) => t.id === payload.trackId);
+      if (idx !== -1) {
+        if (action === 'moveUp' && idx > 0) {
+          [list[idx - 1], list[idx]] = [list[idx], list[idx - 1]];
+        } else if (action === 'moveDown' && idx < list.length - 1) {
+          [list[idx + 1], list[idx]] = [list[idx], list[idx + 1]];
+        } else if (action === 'moveToTop' && idx > 0) {
+          const [moved] = list.splice(idx, 1);
+          list.unshift(moved);
+        }
+      }
+    }
+
+    room.idleCustomized = true;
+    this.flushPersist();
+    this.broadcastRoomState(room);
+    return room.state;
+  }
+
   replaceIdlePlaylist(
     rawCode: string,
     tracks: MediaTrack[],
@@ -1129,6 +1201,28 @@ export class RoomManager {
   // ==========================================
   // Danmaku & Gift Command Processor
   // ==========================================
+  private matchesCaptureKeywords(room: ActiveRoom, rawContent: string): boolean {
+    const content = rawContent.trim().toLowerCase();
+    if (!content) return false;
+    const rules = room.state.rules;
+    const keywords = [
+      rules.commandPrefix,
+      rules.skipCommand,
+      rules.withdrawCommand,
+      rules.pinCommand,
+      ...(Array.isArray(rules.danmakuCaptureKeywords) ? rules.danmakuCaptureKeywords : []),
+    ]
+      .map((kw) => String(kw || '').trim().toLowerCase())
+      .filter(Boolean);
+    if (keywords.length === 0) return false;
+    return keywords.some((kw) => content.includes(kw));
+  }
+
+  shouldCaptureDanmaku(room: ActiveRoom, rawContent: string): boolean {
+    if (!room.state.rules.danmakuKeywordFilterOnly) return true;
+    return this.matchesCaptureKeywords(room, rawContent);
+  }
+
   async handleIncomingDanmaku(
     roomOrCode: ActiveRoom | string,
     username: string,
@@ -1323,7 +1417,11 @@ export class RoomManager {
       }
     }
 
-    // Regular chat danmaku
+    // Non-command danmaku: only capture if keyword filter is disabled or content contains a configured keyword
+    if (rules.danmakuKeywordFilterOnly && !this.matchesCaptureKeywords(room, content)) {
+      return { handled: false, resultNote: '弹幕未包含关键词，已自动过滤' };
+    }
+
     this.pushDanmakuEvent(room, {
       id: `dm-${crypto.randomUUID()}`,
       type: 'danmaku',

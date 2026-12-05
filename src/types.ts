@@ -129,6 +129,8 @@ export interface RequestRuleConfig {
   blacklistKeywords: string[];
   allowRequesterSkip: boolean;
   idleAutoPlay: boolean;
+  danmakuKeywordFilterOnly: boolean; // Only capture danmaku containing command/custom keywords
+  danmakuCaptureKeywords: string[]; // Extra keywords to capture in addition to command keywords
 }
 
 export interface AccountProfile {

@@ -393,6 +393,25 @@ export function useRoomSync(roomCode: string, role: ClientRole, deviceLabel?: st
     [apiFetch, roomCode],
   );
 
+  const mutateIdlePlaylist = useCallback(
+    async (
+      action: 'moveUp' | 'moveDown' | 'moveToTop' | 'reorder' | 'shuffle',
+      payload?: { trackId?: string; fromIndex?: number; toIndex?: number },
+    ) => {
+      const state = await apiFetch<RoomState>(
+        `/api/rooms/${encodeURIComponent(roomCode)}/idle/${action}`,
+        {
+          method: 'POST',
+          body: JSON.stringify(payload || {}),
+        },
+      );
+      saveRememberedIdlePlaylist(roomCode, state.idlePlaylist);
+      setRoomState(state);
+      return state;
+    },
+    [apiFetch, roomCode],
+  );
+
   const connectBilibiliLive = useCallback(
     async (bilibiliRoomId: string) => {
       const state = await apiFetch<RoomState>(
@@ -642,6 +661,7 @@ export function useRoomSync(roomCode: string, role: ClientRole, deviceLabel?: st
     updateRoomName,
     addIdleTrack,
     removeIdleTrack,
+    mutateIdlePlaylist,
     connectBilibiliLive,
     disconnectBilibiliLive,
     sendTestDanmaku,

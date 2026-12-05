@@ -130,6 +130,7 @@ export interface BiliLiveBridgeCallbacks {
   onDanmaku: (msg: BiliDanmakuMessage) => void;
   onGift: (gift: BiliGiftMessage) => void;
   onSystemLog: (text: string) => void;
+  shouldCaptureDanmaku?: (content: string) => boolean;
 }
 
 function encodePacket(op: number, body: Buffer): Buffer {
@@ -386,6 +387,9 @@ export class BilibiliLiveBridge {
           guardRaw === 1 || guardRaw === 2 || guardRaw === 3 ? guardRaw : 0;
 
         if (content) {
+          if (this.callbacks.shouldCaptureDanmaku && !this.callbacks.shouldCaptureDanmaku(content)) {
+            return;
+          }
           this.callbacks.onDanmaku({ uid, username, content, guardLevel });
         }
       } else if (cmd === 'SEND_GIFT' && evt.data) {
@@ -444,12 +448,20 @@ export class BilibiliLiveBridge {
             if (first) this.seenPollKeys.delete(first);
           }
           if (initialized && item.text) {
+            const trimmedText = item.text.trim();
+            if (
+              !trimmedText ||
+              (this.callbacks.shouldCaptureDanmaku &&
+                !this.callbacks.shouldCaptureDanmaku(trimmedText))
+            ) {
+              continue;
+            }
             const g = Number(item.guard_level || 0);
             const guardLevel: GuardLevel = g === 1 || g === 2 || g === 3 ? g : 0;
             this.callbacks.onDanmaku({
               uid: String(item.uid || ''),
               username: item.nickname || 'B站观众',
-              content: item.text.trim(),
+              content: trimmedText,
               guardLevel,
             });
           }

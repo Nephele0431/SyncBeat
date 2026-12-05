@@ -78,7 +78,16 @@ export function MediaPlayerEngine({
     } else {
       el.pause();
     }
-  }, [playback.isPlaying, playback.volume, playback.muted, playback.resolvedStreamUrl, isNativeVideo, hasStream, showEmbedPlayer]);
+  }, [
+    track?.id,
+    playback.isPlaying,
+    playback.volume,
+    playback.muted,
+    playback.resolvedStreamUrl,
+    isNativeVideo,
+    hasStream,
+    showEmbedPlayer,
+  ]);
 
   // Sync external seek from remote device
   useEffect(() => {
@@ -146,7 +155,7 @@ export function MediaPlayerEngine({
             {isNativeVideo && playback.resolvedStreamUrl ? (
               <video
                 ref={videoRef}
-                key={playback.resolvedStreamUrl}
+                key={`${track.id}-${playback.resolvedStreamUrl}`}
                 src={playback.resolvedStreamUrl}
                 className="w-full h-full object-contain"
                 playsInline
@@ -156,7 +165,7 @@ export function MediaPlayerEngine({
               />
             ) : showEmbedPlayer && playback.resolvedEmbedUrl ? (
               <iframe
-                key={playback.resolvedEmbedUrl}
+                key={`${track.id}-${playback.resolvedEmbedUrl}`}
                 src={playback.resolvedEmbedUrl}
                 title={track.title}
                 className="w-full h-full border-0"
@@ -184,7 +193,7 @@ export function MediaPlayerEngine({
       {track && hasStream && !isNativeVideo && !showEmbedPlayer && playback.resolvedStreamUrl && (
         <audio
           ref={audioRef}
-          key={playback.resolvedStreamUrl}
+          key={`${track.id}-${playback.resolvedStreamUrl}`}
           src={playback.resolvedStreamUrl}
           onTimeUpdate={(e) => handleTimeUpdate(e.currentTarget)}
           onEnded={() => void onNext()}

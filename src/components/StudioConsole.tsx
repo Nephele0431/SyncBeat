@@ -10,6 +10,7 @@ import {
   FilePlus2,
   FolderOpen,
   Gift,
+  GripVertical,
   Layers,
   ListMusic,
   Lock,
@@ -22,6 +23,7 @@ import {
   Search,
   Send,
   Share2,
+  Shuffle,
   SlidersHorizontal,
   Sun,
   Trash2,
@@ -98,8 +100,11 @@ export function StudioConsole({
   const [testCmd, setTestCmd] = useState('点歌 稻香');
   const [sendingTest, setSendingTest] = useState(false);
 
-  // Blacklist input
+  // Blacklist, danmaku capture keywords & idle drag-reorder state
   const [blacklistDraft, setBlacklistDraft] = useState('');
+  const [captureKeywordDraft, setCaptureKeywordDraft] = useState('');
+  const [dragIdleIdx, setDragIdleIdx] = useState<number | null>(null);
+  const [dragOverIdleIdx, setDragOverIdleIdx] = useState<number | null>(null);
   const [passcodePrompt, setPasscodePrompt] = useState('');
   const [copiedObs, setCopiedObs] = useState(false);
 
@@ -715,64 +720,172 @@ export function StudioConsole({
 
                       {/* Idle Fallback Playlist */}
                       <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-                        <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-                          <div>
+                        <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2.5">
+                          <div className="flex items-center gap-2 min-w-0">
                             <h3 className="text-sm font-semibold">空闲歌单（队列为空时自动轮播）</h3>
+                            {state.idlePlaylist.length > 1 && (
+                              <span className="text-[11px] text-slate-400 dark:text-slate-500 hidden sm:inline">
+                                支持拖拽或按钮调整顺序
+                              </span>
+                            )}
                           </div>
-                          <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={state.rules.idleAutoPlay}
-                              onChange={(e) =>
+                          <div className="flex items-center gap-3 shrink-0">
+                            <button
+                              type="button"
+                              disabled={state.idlePlaylist.length < 2}
+                              onClick={() =>
                                 void sync
-                                  .updateRules({ idleAutoPlay: e.target.checked })
-                                  .catch((err) => notify(err.message))
+                                  .mutateIdlePlaylist('shuffle')
+                                  .then(() => notify('已随机打乱空闲歌单播放顺序并保存'))
+                                  .catch((e) => notify(e.message))
                               }
-                              className="accent-rose-600"
-                            />
-                            启用空闲自动连播
-                          </label>
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 transition-colors whitespace-nowrap"
+                              title="随机打乱空闲歌单顺序"
+                            >
+                              <Shuffle className="w-3.5 h-3.5" />
+                              一键打乱
+                            </button>
+                            <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer whitespace-nowrap">
+                              <input
+                                type="checkbox"
+                                checked={state.rules.idleAutoPlay}
+                                onChange={(e) =>
+                                  void sync
+                                    .updateRules({ idleAutoPlay: e.target.checked })
+                                    .catch((err) => notify(err.message))
+                                }
+                                className="accent-rose-600"
+                              />
+                              启用空闲自动连播
+                            </label>
+                          </div>
                         </div>
                         {state.idlePlaylist.length === 0 ? (
                           <div className="py-8 px-5 text-center text-xs text-slate-500 dark:text-slate-400">
-                            空闲歌单当前为空（已自动记忆当前配置），可在「聚合点歌库」点击歌曲旁的「加入空闲歌单」添加。
+                            空闲歌单当前为空（已自动记忆当前配置），可在「聚合点歌库」点击歌曲旁的「加入空闲单」添加。
                           </div>
                         ) : (
                           <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                            {state.idlePlaylist.map((track) => (
-                              <div
-                                key={track.id}
-                                className="px-5 py-2.5 flex items-center justify-between gap-3"
-                              >
-                                <div className="flex items-center gap-3 min-w-0">
-                                  <CoverArt
-                                    src={track.coverUrl}
-                                    alt={track.title}
-                                    source={track.source}
-                                    className="w-9 h-9"
-                                  />
-                                  <div className="min-w-0">
-                                    <p className="text-sm font-medium truncate">{track.title}</p>
-                                    <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                                      {track.artist} · {formatSourceLabel(track.source)}
-                                    </p>
+                            {state.idlePlaylist.map((track, idx) => {
+                              const isDropTarget = dragOverIdleIdx === idx && dragIdleIdx !== null && dragIdleIdx !== idx;
+                              return (
+                                <div
+                                  key={track.id}
+                                  draggable={state.idlePlaylist.length > 1}
+                                  onDragStart={(e) => {
+                                    setDragIdleIdx(idx);
+                                    e.dataTransfer.effectAllowed = 'move';
+                                    e.dataTransfer.setData('text/plain', String(idx));
+                                  }}
+                                  onDragOver={(e) => {
+                                    e.preventDefault();
+                                    if (dragOverIdleIdx !== idx) setDragOverIdleIdx(idx);
+                                  }}
+                                  onDragLeave={() => {
+                                    if (dragOverIdleIdx === idx) setDragOverIdleIdx(null);
+                                  }}
+                                  onDrop={(e) => {
+                                    e.preventDefault();
+                                    const from = dragIdleIdx;
+                                    setDragIdleIdx(null);
+                                    setDragOverIdleIdx(null);
+                                    if (from !== null && from !== idx) {
+                                      void sync
+                                        .mutateIdlePlaylist('reorder', { fromIndex: from, toIndex: idx })
+                                        .then(() => notify('已调整空闲歌单顺序并保存'))
+                                        .catch((err) => notify(err.message));
+                                    }
+                                  }}
+                                  onDragEnd={() => {
+                                    setDragIdleIdx(null);
+                                    setDragOverIdleIdx(null);
+                                  }}
+                                  className={`px-5 py-2.5 flex items-center justify-between gap-3 transition-colors ${
+                                    isDropTarget
+                                      ? 'bg-rose-50/70 dark:bg-rose-950/30 ring-1 ring-inset ring-rose-400/60'
+                                      : 'hover:bg-slate-50/70 dark:hover:bg-slate-800/30'
+                                  } ${dragIdleIdx === idx ? 'opacity-50' : ''}`}
+                                >
+                                  <div className="flex items-center gap-2.5 min-w-0">
+                                    <span
+                                      className="text-slate-300 dark:text-slate-600 cursor-grab active:cursor-grabbing shrink-0"
+                                      title="拖拽调整顺序"
+                                    >
+                                      <GripVertical className="w-3.5 h-3.5" />
+                                    </span>
+                                    <span className="text-xs font-mono tabular-nums text-slate-400 w-5 shrink-0">
+                                      {String(idx + 1).padStart(2, '0')}
+                                    </span>
+                                    <CoverArt
+                                      src={track.coverUrl}
+                                      alt={track.title}
+                                      source={track.source}
+                                      className="w-9 h-9"
+                                    />
+                                    <div className="min-w-0">
+                                      <p className="text-sm font-medium truncate">{track.title}</p>
+                                      <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                                        {track.artist} · {formatSourceLabel(track.source)}
+                                      </p>
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <button
+                                      type="button"
+                                      disabled={idx === 0}
+                                      onClick={() =>
+                                        void sync
+                                          .mutateIdlePlaylist('moveToTop', { trackId: track.id })
+                                          .catch((e) => notify(e.message))
+                                      }
+                                      className="p-1.5 rounded-md text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-700 disabled:opacity-30 transition-colors"
+                                      title="移到最前"
+                                    >
+                                      <ArrowUpToLine className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={idx === 0}
+                                      onClick={() =>
+                                        void sync
+                                          .mutateIdlePlaylist('moveUp', { trackId: track.id })
+                                          .catch((e) => notify(e.message))
+                                      }
+                                      className="p-1.5 rounded-md text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-700 disabled:opacity-30 transition-colors"
+                                      title="上移一位"
+                                    >
+                                      <ArrowUp className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={idx === state.idlePlaylist.length - 1}
+                                      onClick={() =>
+                                        void sync
+                                          .mutateIdlePlaylist('moveDown', { trackId: track.id })
+                                          .catch((e) => notify(e.message))
+                                      }
+                                      className="p-1.5 rounded-md text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-700 disabled:opacity-30 transition-colors"
+                                      title="下移一位"
+                                    >
+                                      <ArrowDown className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void sync
+                                          .removeIdleTrack(track.id)
+                                          .then(() => notify('已从空闲歌单移除并保存'))
+                                          .catch((e) => notify(e.message))
+                                      }
+                                      className="p-1.5 rounded-md text-slate-400 hover:text-rose-600 transition-colors"
+                                      title="移除空闲曲目"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
                                   </div>
                                 </div>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    void sync
-                                      .removeIdleTrack(track.id)
-                                      .then(() => notify('已从空闲歌单移除并保存'))
-                                      .catch((e) => notify(e.message))
-                                  }
-                                  className="p-1.5 rounded-md text-slate-400 hover:text-rose-600 transition-colors"
-                                  title="移除空闲曲目"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                            ))}
+                              );
+                            })}
                           </div>
                         )}
                       </section>
@@ -780,15 +893,20 @@ export function StudioConsole({
 
                     {/* Right Column: Live Danmaku Feed + Command Tester */}
                     <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden flex flex-col">
-                      <div className="px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-                        <div className="flex items-center gap-2">
-                          <MessageSquare className="w-4 h-4 text-slate-500" />
-                          <h3 className="text-sm font-semibold">弹幕指令流与实测台</h3>
+                      <div className="px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <MessageSquare className="w-4 h-4 text-slate-500 shrink-0" />
+                          <h3 className="text-sm font-semibold truncate">弹幕指令流与实测台</h3>
+                          {state.rules.danmakuKeywordFilterOnly && (
+                            <span className="text-[11px] text-slate-400 dark:text-slate-500 whitespace-nowrap shrink-0">
+                              · 仅关键词
+                            </span>
+                          )}
                         </div>
                         <button
                           type="button"
                           onClick={() => setActiveTab('danmaku')}
-                          className="text-xs text-rose-600 dark:text-rose-400 hover:underline whitespace-nowrap"
+                          className="text-xs text-rose-600 dark:text-rose-400 hover:underline whitespace-nowrap shrink-0"
                         >
                           连接直播间
                         </button>
@@ -1299,6 +1417,10 @@ export function StudioConsole({
                             key: 'allowRequesterSkip' as const,
                             label: '允许当前歌曲的点歌人发送「切歌」跳过自己点的曲目',
                           },
+                          {
+                            key: 'danmakuKeywordFilterOnly' as const,
+                            label: '仅捕获含关键词的弹幕（自动过滤普通闲聊，只保留指令与设定关键词）',
+                          },
                         ]
                       ).map((opt) => (
                         <label
@@ -1318,6 +1440,64 @@ export function StudioConsole({
                           <span>{opt.label}</span>
                         </label>
                       ))}
+                    </div>
+
+                    {/* Extra Danmaku Capture Keywords */}
+                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+                      <div className="space-y-0.5">
+                        <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
+                          弹幕捕获关键词（已默认包含指令词：{state.rules.commandPrefix} / {state.rules.skipCommand} / {state.rules.withdrawCommand} / {state.rules.pinCommand}）
+                        </label>
+                        <p className="text-[11px] text-slate-400 dark:text-slate-500">
+                          开启「仅捕获含关键词的弹幕」后，只有包含上述指令词或下方自定义关键词的弹幕才会被捕获显示
+                        </p>
+                      </div>
+                      <div className="flex gap-2 max-w-md">
+                        <input
+                          type="text"
+                          value={captureKeywordDraft}
+                          onChange={(e) => setCaptureKeywordDraft(e.target.value)}
+                          placeholder="添加额外捕获关键词，如：歌单、什么歌、BGM"
+                          className="flex-1 px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const word = captureKeywordDraft.trim();
+                            if (!word) return;
+                            const existing = state.rules.danmakuCaptureKeywords || [];
+                            const next = Array.from(new Set([...existing, word]));
+                            void sync.updateRules({ danmakuCaptureKeywords: next });
+                            setCaptureKeywordDraft('');
+                          }}
+                          className="px-3.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                        >
+                          添加关键词
+                        </button>
+                      </div>
+                      {(state.rules.danmakuCaptureKeywords || []).length > 0 && (
+                        <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-xs text-slate-600 dark:text-slate-300">
+                          {(state.rules.danmakuCaptureKeywords || []).map((kw) => (
+                            <span key={kw} className="inline-flex items-center gap-1.5">
+                              <span>{kw}</span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void sync.updateRules({
+                                    danmakuCaptureKeywords: (state.rules.danmakuCaptureKeywords || []).filter(
+                                      (w) => w !== kw,
+                                    ),
+                                  })
+                                }
+                                className="text-slate-400 hover:text-rose-600"
+                                aria-label={`移除关键词 ${kw}`}
+                              >
+                                ×
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </div>
 
                     {/* Keyword Blacklist */}

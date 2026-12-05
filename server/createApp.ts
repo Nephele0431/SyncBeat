@@ -301,6 +301,27 @@ export function createSyncBeatApp(): SyncBeatAppBundle {
     res.json(state);
   });
 
+  app.post('/api/rooms/:roomCode/idle/:action', (req, res) => {
+    const code = requireHost(req, res);
+    if (!code) return;
+    const action = req.params.action;
+    if (
+      action !== 'moveUp' &&
+      action !== 'moveDown' &&
+      action !== 'moveToTop' &&
+      action !== 'reorder' &&
+      action !== 'shuffle'
+    ) {
+      res.status(400).json({ error: '未知空闲歌单排序操作' });
+      return;
+    }
+    const trackId = typeof req.body?.trackId === 'string' ? req.body.trackId : undefined;
+    const fromIndex = typeof req.body?.fromIndex === 'number' ? req.body.fromIndex : undefined;
+    const toIndex = typeof req.body?.toIndex === 'number' ? req.body.toIndex : undefined;
+    const state = roomManager.mutateIdlePlaylist(code, action, { trackId, fromIndex, toIndex });
+    res.json(state);
+  });
+
   // ==========================================
   // Portable Config Export / Import & QR Share
   // ==========================================
