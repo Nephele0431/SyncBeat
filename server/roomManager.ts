@@ -33,9 +33,11 @@ const DATA_DIR = process.env.SYNCBEAT_DATA_DIR
   ? path.resolve(process.env.SYNCBEAT_DATA_DIR)
   : path.resolve(process.cwd(), 'data');
 const STORE_PATH = path.resolve(DATA_DIR, 'rooms.json');
+const IDENTITY_SALT_PATH = path.resolve(DATA_DIR, '.identity-salt');
 
 interface RoomSecrets {
   hostPasscodeHash?: string; // scrypt salt:hash
+  identityCodeHash?: string; // scrypt salt:hash of Bilibili live identity code
   hostTokens: Set<string>;
   bilibiliCookie?: string;
   neteaseCookie?: string;
@@ -57,6 +59,8 @@ interface PersistedRoomSnapshot {
   roomCode: string;
   roomName: string;
   hostPasscodeHash?: string;
+  identityCodeHash?: string;
+  identityBound?: boolean;
   rules: RequestRuleConfig;
   overlay: OverlayConfig;
   idlePlaylist: MediaTrack[];
@@ -144,6 +148,7 @@ export function createDefaultRules(): RequestRuleConfig {
 export function createDefaultOverlay(): OverlayConfig {
   return {
     skin: 'glass',
+    layoutMode: 'vertical',
     showCover: true,
     showRequester: true,
     showUpcoming: true,
@@ -173,6 +178,64 @@ function verifyPasscode(passcode: string, storedHash: string): boolean {
   const keyBuf = Buffer.from(keyHex, 'hex');
   if (derived.length !== keyBuf.length) return false;
   return crypto.timingSafeEqual(derived, keyBuf);
+}
+
+let cachedIdentityPepper: string | null = null;
+
+function getServerIdentityPepper(): string {
+  const fromEnv = (process.env.SYNCBEAT_IDENTITY_SALT || '').trim();
+  if (fromEnv) return fromEnv;
+  if (cachedIdentityPepper) return cachedIdentityPepper;
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    if (IDENTITY_SALT_PATH.startsWith(DATA_DIR + path.sep)) {
+      if (fs.existsSync(IDENTITY_SALT_PATH)) {
+        const existing = fs.readFileSync(IDENTITY_SALT_PATH, 'utf8').trim();
+        if (existing.length >= 32) {
+          cachedIdentityPepper = existing;
+          return existing;
+        }
+      }
+      const generated = crypto.randomBytes(32).toString('hex');
+      fs.writeFileSync(IDENTITY_SALT_PATH, generated, { encoding: 'utf8', mode: 0o600 });
+      cachedIdentityPepper = generated;
+      return generated;
+    }
+  } catch {
+    // Fallback to ephemeral in-memory pepper when filesystem is read-only
+  }
+  cachedIdentityPepper = crypto.randomBytes(32).toString('hex');
+  return cachedIdentityPepper;
+}
+
+export function normalizeBilibiliIdentityCode(raw: string): string {
+  return raw.trim().replace(/\s+/g, '').toUpperCase();
+}
+
+export function validateBilibiliIdentityCode(raw: string): string {
+  const normalized = normalizeBilibiliIdentityCode(raw);
+  if (normalized.length < 6 || normalized.length > 64) {
+    throw new Error('哔哩哔哩直播间身份码长度需在 6～64 位之间');
+  }
+  if (!/^[A-Z0-9_-]+$/.test(normalized)) {
+    throw new Error('身份码仅支持字母、数字、下划线或连字符，请核对后重新粘贴');
+  }
+  if (/^(.)\1+$/.test(normalized) || normalized === 'STUDIO-01' || normalized === '123456') {
+    throw new Error('请粘贴真实的哔哩哔哩直播间身份码，不能使用弱口令或示例编号');
+  }
+  return normalized;
+}
+
+export function deriveIdentityRoomCode(normalizedIdentityCode: string): string {
+  const pepper = getServerIdentityPepper();
+  const derived = crypto
+    .scryptSync(normalizedIdentityCode, `syncbeat-bili-id-v1:${pepper}`, 16)
+    .toString('hex')
+    .slice(0, 12)
+    .toUpperCase();
+  return `BL-${derived}`;
 }
 
 export class RoomManager {
@@ -227,6 +290,8 @@ export class RoomManager {
           roomCode: code,
           roomName: room.state.roomName,
           hostPasscodeHash: room.secrets.hostPasscodeHash,
+          identityCodeHash: room.secrets.identityCodeHash,
+          identityBound: room.state.identityBound,
           rules: room.state.rules,
           overlay: room.state.overlay,
           idlePlaylist: room.state.idlePlaylist,
@@ -263,7 +328,8 @@ export class RoomManager {
     const state: RoomState = {
       roomCode,
       roomName,
-      hasHostPasscode: Boolean(snap?.hostPasscodeHash),
+      hasHostPasscode: Boolean(snap?.hostPasscodeHash || snap?.identityCodeHash),
+      identityBound: Boolean(snap?.identityBound || snap?.identityCodeHash),
       playback: {
         currentTrack: null,
         isPlaying: false,
@@ -311,6 +377,7 @@ export class RoomManager {
       state,
       secrets: {
         hostPasscodeHash: snap?.hostPasscodeHash,
+        identityCodeHash: snap?.identityCodeHash,
         hostTokens: new Set<string>(),
       },
       idleCustomized: Boolean(snap?.idleCustomized),
@@ -377,8 +444,8 @@ export class RoomManager {
 
   isAuthorizedHost(rawCode: string, authHeader?: string): boolean {
     const room = this.getOrCreateRoom(rawCode);
-    // If room has no host passcode configured yet, allow seamless console control
-    if (!room.secrets.hostPasscodeHash) return true;
+    // If room has no host passcode or identity lock configured yet, allow seamless console control
+    if (!room.secrets.hostPasscodeHash && !room.secrets.identityCodeHash) return true;
     if (!authHeader || !authHeader.startsWith('Bearer ')) return false;
     const token = authHeader.slice(7).trim();
     return room.secrets.hostTokens.has(token);
@@ -389,10 +456,17 @@ export class RoomManager {
     const cleaned = passcode.trim();
     if (!cleaned) {
       room.secrets.hostPasscodeHash = undefined;
-      room.state.hasHostPasscode = false;
-      room.secrets.hostTokens.clear();
+      room.state.hasHostPasscode = Boolean(room.secrets.identityCodeHash);
+      if (!room.secrets.identityCodeHash) {
+        room.secrets.hostTokens.clear();
+      }
       this.schedulePersist();
       this.broadcastRoomState(room);
+      if (room.secrets.identityCodeHash) {
+        const token = crypto.randomBytes(24).toString('hex');
+        room.secrets.hostTokens.add(token);
+        return token;
+      }
       return '';
     }
     room.secrets.hostPasscodeHash = hashPasscode(cleaned);
@@ -406,17 +480,105 @@ export class RoomManager {
 
   verifyHostPasscode(rawCode: string, passcode: string): string | null {
     const room = this.getOrCreateRoom(rawCode);
-    if (!room.secrets.hostPasscodeHash) {
+    if (!room.secrets.hostPasscodeHash && !room.secrets.identityCodeHash) {
       const token = crypto.randomBytes(24).toString('hex');
       room.secrets.hostTokens.add(token);
       return token;
     }
-    if (!verifyPasscode(passcode, room.secrets.hostPasscodeHash)) {
+    const matchedPasscode =
+      Boolean(room.secrets.hostPasscodeHash) &&
+      verifyPasscode(passcode, room.secrets.hostPasscodeHash!);
+    const matchedIdentity =
+      Boolean(room.secrets.identityCodeHash) &&
+      verifyPasscode(normalizeBilibiliIdentityCode(passcode), room.secrets.identityCodeHash!);
+
+    if (!matchedPasscode && !matchedIdentity) {
       return null;
     }
     const token = crypto.randomBytes(24).toString('hex');
     room.secrets.hostTokens.add(token);
     return token;
+  }
+
+  bindBilibiliIdentityCode(
+    rawIdentityCode: string,
+    sourceRoomCode?: string,
+    sourceAuthHeader?: string,
+  ): {
+    roomCode: string;
+    token: string;
+    isNewRoom: boolean;
+    migrated: boolean;
+    state: RoomState;
+  } {
+    const normalized = validateBilibiliIdentityCode(rawIdentityCode);
+    const derivedCode = deriveIdentityRoomCode(normalized);
+    const existing = this.rooms.get(derivedCode);
+
+    if (existing) {
+      if (
+        existing.secrets.identityCodeHash &&
+        !verifyPasscode(normalized, existing.secrets.identityCodeHash)
+      ) {
+        throw new Error('身份码校验未通过，请核对后重试');
+      }
+      if (!existing.secrets.identityCodeHash) {
+        existing.secrets.identityCodeHash = hashPasscode(normalized);
+        existing.state.identityBound = true;
+        existing.state.hasHostPasscode = true;
+        this.flushPersist();
+      }
+      const token = crypto.randomBytes(24).toString('hex');
+      existing.secrets.hostTokens.add(token);
+      return {
+        roomCode: derivedCode,
+        token,
+        isNewRoom: false,
+        migrated: false,
+        state: existing.state,
+      };
+    }
+
+    const room = this.createActiveRoom(derivedCode, `B站专属直播台 ${derivedCode.slice(-6)}`);
+    room.secrets.identityCodeHash = hashPasscode(normalized);
+    room.state.identityBound = true;
+    room.state.hasHostPasscode = true;
+
+    let migrated = false;
+    if (sourceRoomCode) {
+      const cleanSource = sanitizeRoomCode(sourceRoomCode);
+      const sourceRoom = this.rooms.get(cleanSource);
+      if (
+        sourceRoom &&
+        cleanSource !== derivedCode &&
+        !sourceRoom.state.identityBound &&
+        this.isAuthorizedHost(cleanSource, sourceAuthHeader)
+      ) {
+        room.state.rules = { ...createDefaultRules(), ...sourceRoom.state.rules };
+        room.state.overlay = { ...createDefaultOverlay(), ...sourceRoom.state.overlay };
+        if (sourceRoom.idleCustomized && sourceRoom.state.idlePlaylist.length > 0) {
+          room.state.idlePlaylist = [...sourceRoom.state.idlePlaylist];
+          room.idleCustomized = true;
+        }
+        if (sourceRoom.state.liveBridge.bilibiliRoomId) {
+          room.state.liveBridge.bilibiliRoomId = sourceRoom.state.liveBridge.bilibiliRoomId;
+        }
+        migrated = true;
+      }
+    }
+
+    this.rooms.set(derivedCode, room);
+    const token = crypto.randomBytes(24).toString('hex');
+    room.secrets.hostTokens.add(token);
+    this.flushPersist();
+
+    return {
+      roomCode: derivedCode,
+      token,
+      isNewRoom: true,
+      migrated,
+      state: room.state,
+    };
   }
 
   registerClient(rawCode: string, ws: WebSocket, role: ClientRole, label?: string): string {
@@ -1007,7 +1169,11 @@ export class RoomManager {
 
   updateOverlay(rawCode: string, patch: Partial<OverlayConfig>): RoomState {
     const room = this.getOrCreateRoom(rawCode);
-    room.state.overlay = { ...room.state.overlay, ...patch };
+    const nextPatch: Partial<OverlayConfig> = { ...patch };
+    if (nextPatch.layoutMode !== undefined) {
+      nextPatch.layoutMode = nextPatch.layoutMode === 'horizontal' ? 'horizontal' : 'vertical';
+    }
+    room.state.overlay = { ...room.state.overlay, ...nextPatch };
     this.schedulePersist();
     this.broadcastRoomState(room);
     return room.state;

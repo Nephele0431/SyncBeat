@@ -1,4 +1,4 @@
-import type { GuardLevel, MediaSource, OverlaySkin } from '../types';
+import type { GuardLevel, MediaSource, OverlayLayoutMode, OverlaySkin } from '../types';
 
 export function formatDuration(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds <= 0) return '00:00';
@@ -53,6 +53,7 @@ export function buildModeUrl(
   mode: 'console' | 'remote' | 'request' | 'overlay',
   roomCode: string,
   skin?: OverlaySkin,
+  layoutMode?: OverlayLayoutMode,
 ): string {
   const url = new URL(window.location.href);
   url.search = '';
@@ -62,6 +63,9 @@ export function buildModeUrl(
   }
   if (mode === 'overlay' && skin) {
     url.searchParams.set('skin', skin);
+  }
+  if (mode === 'overlay' && layoutMode) {
+    url.searchParams.set('layout', layoutMode);
   }
   return url.toString();
 }

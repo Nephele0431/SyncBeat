@@ -4,6 +4,8 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   FolderOpen,
   KeyRound,
   Keyboard,
@@ -804,9 +806,15 @@ interface PortabilityPanelProps {
   onSetGlobalHotkeys: (enabled: boolean) => Promise<void>;
   onOpenDataFolder: () => Promise<boolean> | undefined;
   onSetPasscode: (passcode: string) => Promise<unknown>;
+  onBindIdentityCode: (identityCode: string) => Promise<{
+    roomCode: string;
+    token: string;
+    isNewRoom: boolean;
+    migrated: boolean;
+  }>;
   onExportConfig: () => Promise<PortableRoomConfig>;
   onImportConfig: (cfg: Partial<PortableRoomConfig>) => Promise<unknown>;
-  onSwitchRoom: (newCode: string) => void;
+  onSwitchRoom: (newCode: string, hostToken?: string) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -818,6 +826,7 @@ export function PortabilityPanel({
   onSetGlobalHotkeys,
   onOpenDataFolder,
   onSetPasscode,
+  onBindIdentityCode,
   onExportConfig,
   onImportConfig,
   onSwitchRoom,
@@ -827,14 +836,21 @@ export function PortabilityPanel({
   const [selectedQrMode, setSelectedQrMode] = useState<'remote' | 'request' | 'console' | 'overlay'>('remote');
   const [qrImg, setQrImg] = useState('');
   const [passcodeDraft, setPasscodeDraft] = useState('');
-  const [roomSwitchDraft, setRoomSwitchDraft] = useState(roomState.roomCode);
+  const [identityCodeDraft, setIdentityCodeDraft] = useState('');
+  const [showIdentityCode, setShowIdentityCode] = useState(false);
+  const [bindingIdentity, setBindingIdentity] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const links = {
     console: buildModeUrl('console', roomState.roomCode),
     remote: buildModeUrl('remote', roomState.roomCode),
     request: buildModeUrl('request', roomState.roomCode),
-    overlay: buildModeUrl('overlay', roomState.roomCode, roomState.overlay.skin),
+    overlay: buildModeUrl(
+      'overlay',
+      roomState.roomCode,
+      roomState.overlay.skin,
+      roomState.overlay.layoutMode || 'vertical',
+    ),
   };
 
   useEffect(() => {
@@ -845,7 +861,7 @@ export function PortabilityPanel({
         if (d.dataUrl) setQrImg(d.dataUrl);
       })
       .catch(() => {});
-  }, [selectedQrMode, roomState.roomCode, roomState.overlay.skin]);
+  }, [selectedQrMode, roomState.roomCode, roomState.overlay.skin, roomState.overlay.layoutMode]);
 
   const copyLink = async (key: string, value: string) => {
     try {
@@ -894,9 +910,44 @@ export function PortabilityPanel({
     try {
       await onSetPasscode(passcodeDraft);
       setPasscodeDraft('');
-      onNotify(passcodeDraft.trim() ? '已启用房间主控口令保护' : '已解除房间主控口令');
+      onNotify(
+        passcodeDraft.trim()
+          ? '已保存自定义主控口令'
+          : roomState.identityBound
+            ? '已清除额外口令，当前仍由 B站身份码保护主控权限'
+            : '已解除房间主控口令',
+      );
     } catch (err) {
       onNotify(err instanceof Error ? err.message : '更新口令失败');
+    }
+  };
+
+  const handleBindIdentityCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const raw = identityCodeDraft.trim();
+    if (!raw) {
+      onNotify('请先粘贴你的哔哩哔哩直播间身份码');
+      return;
+    }
+    setBindingIdentity(true);
+    try {
+      const res = await onBindIdentityCode(raw);
+      setIdentityCodeDraft('');
+      setShowIdentityCode(false);
+      onSwitchRoom(res.roomCode, res.token);
+      if (res.isNewRoom) {
+        onNotify(
+          res.migrated
+            ? `已通过 B站身份码创建专属私密房间（${res.roomCode}）并同步当前配置`
+            : `已通过 B站身份码创建专属私密房间（${res.roomCode}），并自动开启主控保护`,
+        );
+      } else {
+        onNotify(`身份码验证成功，已进入专属私密房间（${res.roomCode}）`);
+      }
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '身份码绑定失败');
+    } finally {
+      setBindingIdentity(false);
     }
   };
 
@@ -1039,29 +1090,60 @@ export function PortabilityPanel({
         </section>
       </div>
 
-      {/* Room Switcher + Host Passcode + Portable JSON Export/Import */}
+      {/* Bilibili Identity Code Room Binding + Host Passcode + Portable JSON Export/Import */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
-          <h3 className="text-sm font-semibold">切换或创建同步房间号</h3>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            在多台设备输入相同的房间代码即可自动加入同一个实时点歌台。
-          </p>
-          <div className="flex gap-2">
-            <input
-              type="text"
-              value={roomSwitchDraft}
-              onChange={(e) => setRoomSwitchDraft(e.target.value.toUpperCase())}
-              placeholder="例如 STUDIO-01"
-              className="flex-1 px-3 py-2 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
-            />
-            <button
-              type="button"
-              onClick={() => onSwitchRoom(roomSwitchDraft)}
-              className="px-3.5 py-2 text-xs font-medium rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 whitespace-nowrap"
-            >
-              进入房间
-            </button>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <ShieldCheck className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+              <h3 className="text-sm font-semibold truncate">连接哔哩哔哩直播间身份码</h3>
+            </div>
+            <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
+              {roomState.identityBound ? '已加密绑定' : '临时私密'}
+            </span>
           </div>
+          <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+            粘贴你在 B站主播中心获取的直播间身份码，系统将在服务端单向加密派生专属房间号（
+            <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
+              {roomState.roomCode}
+            </span>
+            ）并自动开启主控保护，原始身份码绝不写入链接或二维码。
+          </p>
+          <form onSubmit={(e) => void handleBindIdentityCode(e)} className="space-y-2">
+            <div className="flex gap-2">
+              <div className="relative flex-1 min-w-0">
+                <input
+                  type={showIdentityCode ? 'text' : 'password'}
+                  value={identityCodeDraft}
+                  onChange={(e) => setIdentityCodeDraft(e.target.value)}
+                  placeholder="粘贴 B站直播间身份码（仅服务端单向加密）"
+                  autoComplete="off"
+                  spellCheck={false}
+                  className="w-full pl-3 pr-9 py-2 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowIdentityCode((v) => !v)}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                  aria-label={showIdentityCode ? '隐藏身份码' : '显示身份码'}
+                >
+                  {showIdentityCode ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                </button>
+              </div>
+              <button
+                type="submit"
+                disabled={bindingIdentity}
+                className="px-3.5 py-2 text-xs font-medium rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 hover:opacity-90 transition-opacity whitespace-nowrap shrink-0 disabled:opacity-50"
+              >
+                {bindingIdentity ? '校验中...' : roomState.identityBound ? '验证 / 切换' : '绑定进入'}
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-400 dark:text-slate-500">
+              {roomState.identityBound
+                ? '换电脑或使用副屏时再次输入同一身份码即可安全同步并解锁主控权限。'
+                : '未绑定前每次独立生成随机临时房间，不会与其他用户共用默认房间。'}
+            </p>
+          </form>
         </section>
 
         <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
@@ -1072,14 +1154,16 @@ export function PortabilityPanel({
             </h3>
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            开启后，只有输入口令的主控台/副屏可切歌或修改规则，观众页不受影响。留空提交可解除。
+            {roomState.identityBound
+              ? '已默认使用你的 B站身份码保护主控权限；也可额外设置独立主控口令供副屏快捷解锁，观众页不受影响。'
+              : '开启后，只有输入口令的主控台/副屏可切歌或修改规则，观众页不受影响。留空提交可解除。'}
           </p>
           <form onSubmit={handleSavePasscode} className="flex gap-2">
             <input
               type="password"
               value={passcodeDraft}
               onChange={(e) => setPasscodeDraft(e.target.value)}
-              placeholder={roomState.hasHostPasscode ? '输入新口令或留空解除' : '设置主控口令'}
+              placeholder={roomState.hasHostPasscode ? '输入新口令或留空清除额外口令' : '设置主控口令'}
               className="flex-1 px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
             />
             <button

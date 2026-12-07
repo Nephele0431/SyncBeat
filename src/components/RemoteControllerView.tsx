@@ -103,14 +103,20 @@ export function RemoteControllerView({ roomCode }: RemoteControllerViewProps) {
           >
             <div className="flex items-center gap-2 text-sm font-medium text-amber-900 dark:text-amber-200">
               <Lock className="w-4 h-4" />
-              此房间已启用主控口令保护
+              {state?.identityBound
+                ? '此房间已通过 B站身份码保护'
+                : '此房间已启用主控口令保护'}
             </div>
             <div className="flex gap-2">
               <input
                 type="password"
                 value={passcodeInput}
                 onChange={(e) => setPasscodeInput(e.target.value)}
-                placeholder="输入房间主控口令以控制播放"
+                placeholder={
+                  state?.identityBound
+                    ? '输入 B站直播间身份码或主控口令'
+                    : '输入房间主控口令以控制播放'
+                }
                 className="flex-1 px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
               />
               <button

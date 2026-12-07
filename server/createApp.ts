@@ -114,6 +114,31 @@ export function createSyncBeatApp(): SyncBeatAppBundle {
     },
   );
 
+  app.post('/api/rooms/identity/bind', (req, res) => {
+    try {
+      const identityCode = typeof req.body?.identityCode === 'string' ? req.body.identityCode : '';
+      const currentRoomCode =
+        typeof req.body?.currentRoomCode === 'string' ? req.body.currentRoomCode : undefined;
+      const bound = roomManager.bindBilibiliIdentityCode(
+        identityCode,
+        currentRoomCode,
+        req.headers.authorization,
+      );
+      res.json({
+        ok: true,
+        roomCode: bound.roomCode,
+        token: bound.token,
+        isNewRoom: bound.isNewRoom,
+        migrated: bound.migrated,
+        state: bound.state,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : '哔哩哔哩直播间身份码绑定失败',
+      });
+    }
+  });
+
   app.get('/api/rooms/:roomCode', (req, res) => {
     const code = sanitizeRoomCode(req.params.roomCode);
     const state = roomManager.getRoomState(code);
@@ -125,7 +150,7 @@ export function createSyncBeatApp(): SyncBeatAppBundle {
     const passcode = String(req.body?.passcode || '');
     const token = roomManager.verifyHostPasscode(code, passcode);
     if (!token) {
-      res.status(401).json({ error: '主控口令不正确' });
+      res.status(401).json({ error: '身份码或主控口令不正确' });
       return;
     }
     res.json({ ok: true, token });
@@ -136,7 +161,8 @@ export function createSyncBeatApp(): SyncBeatAppBundle {
     if (!code) return;
     const passcode = String(req.body?.passcode || '');
     const token = roomManager.setHostPasscode(code, passcode);
-    res.json({ ok: true, token, hasHostPasscode: Boolean(passcode.trim()) });
+    const state = roomManager.getRoomState(code);
+    res.json({ ok: true, token, hasHostPasscode: state.hasHostPasscode });
   });
 
   app.patch('/api/rooms/:roomCode/meta', (req, res) => {

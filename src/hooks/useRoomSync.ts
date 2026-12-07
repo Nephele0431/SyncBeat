@@ -51,15 +51,29 @@ function isUntouchedDefaultIdleList(tracks: MediaTrack[]): boolean {
   return tracks.every((t, idx) => t.id === DEFAULT_IDLE_IDS[idx]);
 }
 
-export function useRoomSync(roomCode: string, role: ClientRole, deviceLabel?: string) {
+export function useRoomSync(
+  roomCode: string,
+  role: ClientRole,
+  deviceLabel?: string,
+  initialHostToken?: string,
+) {
   const [roomState, setRoomState] = useState<RoomState | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [hostToken, setHostToken] = useState<string>('');
+  const [hostToken, setHostToken] = useState<string>(initialHostToken || '');
   const [authRequired, setAuthRequired] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const hostTokenRef = useRef<string>('');
+  const hostTokenRef = useRef<string>(initialHostToken || '');
+
+  useEffect(() => {
+    const seeded = initialHostToken || '';
+    hostTokenRef.current = seeded;
+    setHostToken(seeded);
+    if (seeded) {
+      setAuthRequired(false);
+    }
+  }, [roomCode, initialHostToken]);
 
   useEffect(() => {
     hostTokenRef.current = hostToken;
@@ -78,7 +92,7 @@ export function useRoomSync(roomCode: string, role: ClientRole, deviceLabel?: st
       const data = await res.json().catch(() => ({}));
       if (res.status === 401) {
         setAuthRequired(true);
-        throw new Error(data.error || '需要验证房间主控口令');
+        throw new Error(data.error || '需要验证身份码或房间主控口令');
       }
       if (!res.ok) {
         throw new Error(data.error || data.message || `请求失败 (${res.status})`);
@@ -101,11 +115,14 @@ export function useRoomSync(roomCode: string, role: ClientRole, deviceLabel?: st
         if (disposed) return;
         setRoomState(data);
         setLoading(false);
+        if ((role === 'console' || role === 'remote') && data.hasHostPasscode && !hostTokenRef.current) {
+          setAuthRequired(true);
+        }
 
         // If server restarted on an ephemeral container with default 3 tracks, restore locally remembered idle playlist
         if (role === 'console' && isUntouchedDefaultIdleList(data.idlePlaylist)) {
           const remembered = loadRememberedIdlePlaylist(roomCode);
-          if (remembered !== null) {
+          if (remembered !== null && (!data.hasHostPasscode || hostTokenRef.current)) {
             const headers: Record<string, string> = { 'Content-Type': 'application/json' };
             if (hostTokenRef.current) {
               headers.Authorization = `Bearer ${hostTokenRef.current}`;
@@ -247,6 +264,33 @@ export function useRoomSync(roomCode: string, role: ClientRole, deviceLabel?: st
       );
       setHostToken(res.token);
       setAuthRequired(false);
+      return res;
+    },
+    [apiFetch, roomCode],
+  );
+
+  const bindIdentityCode = useCallback(
+    async (identityCode: string) => {
+      const res = await apiFetch<{
+        ok: boolean;
+        roomCode: string;
+        token: string;
+        isNewRoom: boolean;
+        migrated: boolean;
+        state: RoomState;
+      }>('/api/rooms/identity/bind', {
+        method: 'POST',
+        body: JSON.stringify({
+          identityCode,
+          currentRoomCode: roomCode,
+        }),
+      });
+      if (res.roomCode === roomCode) {
+        hostTokenRef.current = res.token;
+        setHostToken(res.token);
+        setAuthRequired(false);
+        setRoomState(res.state);
+      }
       return res;
     },
     [apiFetch, roomCode],
@@ -651,6 +695,7 @@ export function useRoomSync(roomCode: string, role: ClientRole, deviceLabel?: st
     hasHostToken: Boolean(hostToken),
     verifyPasscode,
     setPasscode,
+    bindIdentityCode,
     sendPlaybackProgress,
     searchTracks,
     enqueueTrack,

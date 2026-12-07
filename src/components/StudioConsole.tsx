@@ -61,7 +61,8 @@ type ConsoleTab =
 
 interface StudioConsoleProps {
   roomCode: string;
-  onSwitchRoom: (nextCode: string) => void;
+  initialHostToken?: string;
+  onSwitchRoom: (nextCode: string, nextHostToken?: string) => void;
   darkMode: boolean;
   onToggleDarkMode: () => void;
 }
@@ -78,11 +79,12 @@ const NAV_ITEMS: Array<{ id: ConsoleTab; label: string; icon: typeof ListMusic }
 
 export function StudioConsole({
   roomCode,
+  initialHostToken,
   onSwitchRoom,
   darkMode,
   onToggleDarkMode,
 }: StudioConsoleProps) {
-  const sync = useRoomSync(roomCode, 'console', '桌面主控台');
+  const sync = useRoomSync(roomCode, 'console', '桌面主控台', initialHostToken);
   const [activeTab, setActiveTab] = useState<ConsoleTab>('console');
   const [toast, setToast] = useState('');
 
@@ -263,7 +265,12 @@ export function StudioConsole({
 
   const handleCopyObsUrl = async () => {
     if (!state) return;
-    const url = buildModeUrl('overlay', state.roomCode, state.overlay.skin);
+    const url = buildModeUrl(
+      'overlay',
+      state.roomCode,
+      state.overlay.skin,
+      state.overlay.layoutMode || 'vertical',
+    );
     try {
       await navigator.clipboard.writeText(url);
       setCopiedObs(true);
@@ -406,7 +413,9 @@ export function StudioConsole({
               title={
                 liveConnected && liveAnchorUid
                   ? `主播 ID：${liveAnchorUid}（直播间 ${state?.liveBridge.bilibiliRoomId}）`
-                  : `同步房间号：${roomCode}`
+                  : state?.identityBound
+                    ? `B站身份码专属私密房间：${roomCode}`
+                    : `本机临时私密房间：${roomCode}`
               }
             >
               房间 {headerRoomId}
@@ -456,7 +465,7 @@ export function StudioConsole({
 
         {/* Main Workspace Container */}
         <main className="flex-1 w-full max-w-[1280px] mx-auto px-4 sm:px-6 py-6 space-y-6">
-          {/* Host Passcode Prompt if Locked */}
+          {/* Host Passcode / Identity Code Prompt if Locked */}
           {sync.authRequired && (
             <form
               onSubmit={handleUnlockHost}
@@ -464,14 +473,18 @@ export function StudioConsole({
             >
               <div className="flex items-center gap-2 text-sm font-medium text-amber-900 dark:text-amber-200">
                 <Lock className="w-4 h-4 shrink-0" />
-                <span>此房间已设置主控口令，请输入口令解锁播控与配置权限</span>
+                <span>
+                  {state?.identityBound
+                    ? '此房间已通过 B站身份码保护，请输入身份码或主控口令解锁播控与配置权限'
+                    : '此房间已设置主控口令，请输入口令解锁播控与配置权限'}
+                </span>
               </div>
               <div className="flex items-center gap-2 w-full sm:w-auto">
                 <input
                   type="password"
                   value={passcodePrompt}
                   onChange={(e) => setPasscodePrompt(e.target.value)}
-                  placeholder="输入主控口令"
+                  placeholder={state?.identityBound ? '输入 B站身份码或主控口令' : '输入主控口令'}
                   className="flex-1 sm:w-44 px-3 py-1.5 text-sm rounded-lg border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900"
                 />
                 <button
@@ -1561,21 +1574,29 @@ export function StudioConsole({
                       <div>
                         <h2 className="text-sm font-semibold">OBS 透明组件实时预览</h2>
                         <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                          棋盘格区域在 OBS Studio / B站直播姬浏览器源中将呈现完全透明
+                          棋盘格区域在 OBS Studio / B站直播姬浏览器源中将呈现完全透明 · 当前模式{' '}
+                          <span className="font-mono tabular-nums">
+                            {state.overlay.layoutMode === 'horizontal' ? '600 × 240' : '480 × 320'}
+                          </span>
                         </p>
                       </div>
                       <a
-                        href={buildModeUrl('overlay', state.roomCode, state.overlay.skin)}
+                        href={buildModeUrl(
+                          'overlay',
+                          state.roomCode,
+                          state.overlay.skin,
+                          state.overlay.layoutMode || 'vertical',
+                        )}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                        className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
                       >
                         <ExternalLink className="w-3.5 h-3.5" />
                         新标签预览
                       </a>
                     </div>
 
-                    <div className="flex-1 min-h-[380px] p-8 obs-checkerboard flex items-center justify-center bg-slate-200/50 dark:bg-slate-950">
+                    <div className="flex-1 min-h-[380px] p-6 obs-checkerboard flex items-center justify-center overflow-x-auto bg-slate-200/50 dark:bg-slate-950">
                       <ObsOverlayRenderer roomState={state} skinMods={skinMods.mods} previewMode />
                     </div>
                   </section>
@@ -1584,8 +1605,44 @@ export function StudioConsole({
                     <div>
                       <h3 className="text-sm font-semibold">OBS 样式与浏览器源地址</h3>
                       <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                        更换皮肤无需重新修改 OBS 浏览器源地址，实时同步生效
+                        更换皮肤或排版模式可实时同步生效，支持按需调整 OBS 浏览器源尺寸
                       </p>
+                    </div>
+
+                    {/* Layout Dimension Mode Selector */}
+                    <div className="space-y-2">
+                      <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
+                        组件排版模式
+                      </label>
+                      <div className="grid grid-cols-2 gap-2">
+                        {(
+                          [
+                            ['vertical', '标准纵向 · 480×320', '待播队列在进度条下方'],
+                            ['horizontal', '宽屏横向 · 600×240', '待播队列在进度条右侧'],
+                          ] as const
+                        ).map(([modeKey, title, desc]) => {
+                          const active = (state.overlay.layoutMode || 'vertical') === modeKey;
+                          return (
+                            <button
+                              key={modeKey}
+                              type="button"
+                              onClick={() => void sync.updateOverlay({ layoutMode: modeKey })}
+                              className={`px-3 py-2 rounded-lg border text-left transition-colors ${
+                                active
+                                  ? 'border-rose-600 bg-rose-50/70 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300'
+                                  : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+                              }`}
+                            >
+                              <div className="text-xs font-medium font-mono tabular-nums whitespace-nowrap">
+                                {title}
+                              </div>
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                                {desc}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
 
                     {/* Built-in Skin Selector */}
@@ -1809,12 +1866,21 @@ export function StudioConsole({
                     {/* Copy OBS Browser Source URL */}
                     <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2">
                       <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
-                        OBS 浏览器源 URL（建议尺寸 480 × 320）
+                        OBS 浏览器源 URL（建议尺寸{' '}
+                        <span className="font-mono tabular-nums">
+                          {state.overlay.layoutMode === 'horizontal' ? '600 × 240' : '480 × 320'}
+                        </span>
+                        ）
                       </label>
                       <input
                         type="text"
                         readOnly
-                        value={buildModeUrl('overlay', state.roomCode, state.overlay.skin)}
+                        value={buildModeUrl(
+                          'overlay',
+                          state.roomCode,
+                          state.overlay.skin,
+                          state.overlay.layoutMode || 'vertical',
+                        )}
                         className="w-full px-3 py-2 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
                       />
                       <button
@@ -1866,6 +1932,7 @@ export function StudioConsole({
                   onSetGlobalHotkeys={desktop.setGlobalHotkeys}
                   onOpenDataFolder={desktop.openDataFolder}
                   onSetPasscode={sync.setPasscode}
+                  onBindIdentityCode={sync.bindIdentityCode}
                   onExportConfig={sync.exportConfig}
                   onImportConfig={sync.importConfig}
                   onSwitchRoom={onSwitchRoom}

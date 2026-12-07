@@ -22,6 +22,8 @@ export type BuiltinOverlaySkin = 'glass' | 'minimal' | 'vinyl' | 'video';
 
 export type OverlaySkin = BuiltinOverlaySkin | (string & {});
 
+export type OverlayLayoutMode = 'vertical' | 'horizontal';
+
 export interface OverlaySkinModTokens {
   surfaceBg?: string;
   borderColor?: string;
@@ -185,6 +187,7 @@ export interface ConnectedDevice {
 
 export interface OverlayConfig {
   skin: OverlaySkin;
+  layoutMode?: OverlayLayoutMode;
   showCover: boolean;
   showRequester: boolean;
   showUpcoming: boolean;
@@ -198,6 +201,7 @@ export interface RoomState {
   roomCode: string;
   roomName: string;
   hasHostPasscode: boolean;
+  identityBound: boolean;
   playback: PlaybackState;
   queue: MediaTrack[];
   history: MediaTrack[];
