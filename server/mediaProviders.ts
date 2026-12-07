@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import QRCode from 'qrcode';
 import type {
   AccountProfile,
@@ -19,6 +20,8 @@ const ALLOWED_MEDIA_HOST_SUFFIXES = [
   '.biliapi.net',
   '.akamaized.net',
   '.music.126.net',
+  '.vod.126.net',
+  '.music.163.com',
   'music.163.com',
   '.qq.com',
   '.gtimg.cn',
@@ -159,6 +162,167 @@ function buildBiliHeaders(biliCookie?: string): Record<string, string> {
   };
 }
 
+function buildNetEaseCookieHeader(neteaseCookie?: string): string {
+  const cookieMap = new Map<string, string>([
+    ['os', 'pc'],
+    ['appver', '8.10.90'],
+  ]);
+  if (neteaseCookie) {
+    const trimmed = neteaseCookie.trim();
+    const normalized = trimmed.includes('=') ? trimmed : `MUSIC_U=${trimmed}`;
+    for (const part of normalized.split(';')) {
+      const idx = part.indexOf('=');
+      if (idx <= 0) continue;
+      const key = part.slice(0, idx).trim();
+      const val = part.slice(idx + 1).trim();
+      if (key && val) {
+        cookieMap.set(key, val);
+      }
+    }
+  }
+  return Array.from(cookieMap.entries())
+    .map(([k, v]) => `${k}=${v}`)
+    .join('; ');
+}
+
+function encryptNetEaseEapi(apiPath: string, payload: Record<string, unknown>): string {
+  const text = JSON.stringify(payload);
+  const message = `nobody${apiPath}use${text}md5forencrypt`;
+  const digest = crypto.createHash('md5').update(message).digest('hex');
+  const data = `${apiPath}-36cd479b6b5-${text}-36cd479b6b5-${digest}`;
+  const cipher = crypto.createCipheriv('aes-128-ecb', Buffer.from('e82ckenh8dichen8'), null);
+  const encrypted = Buffer.concat([cipher.update(data, 'utf8'), cipher.final()])
+    .toString('hex')
+    .toUpperCase();
+  return `params=${encrypted}`;
+}
+
+async function resolveNetEaseAuthenticatedUrl(
+  songId: string,
+  neteaseCookie?: string,
+): Promise<{
+  fullUrl?: string;
+  trialUrl?: string;
+  code?: number;
+  fee?: number;
+}> {
+  const numericId = Number(songId);
+  if (!Number.isFinite(numericId) || numericId <= 0) return {};
+
+  const cookieHeader = buildNetEaseCookieHeader(neteaseCookie);
+  const apiPath = '/api/song/enhance/player/url/v1';
+  const eapiHosts = ['https://interface3.music.163.com', 'https://interface.music.163.com'];
+  const levels = ['exhigh', 'standard'] as const;
+
+  let trialUrl: string | undefined;
+  let lastCode: number | undefined;
+  let lastFee: number | undefined;
+
+  for (const level of levels) {
+    const body = encryptNetEaseEapi(apiPath, {
+      ids: JSON.stringify([numericId]),
+      level,
+      encodeType: 'mp3',
+      header: JSON.stringify({
+        os: 'pc',
+        appver: '8.10.90',
+        channel: 'netease',
+      }),
+    });
+
+    for (const host of eapiHosts) {
+      try {
+        const res = await fetch(`${host}/eapi/song/enhance/player/url/v1`, {
+          method: 'POST',
+          headers: {
+            'User-Agent': UA,
+            Referer: 'https://music.163.com/',
+            'Content-Type': 'application/x-www-form-urlencoded',
+            Cookie: cookieHeader,
+          },
+          body,
+          signal: AbortSignal.timeout(7000),
+        });
+        if (!res.ok) {
+          void res.body?.cancel().catch(() => {});
+          continue;
+        }
+        const json = (await res.json()) as {
+          code?: number;
+          data?: Array<{
+            id?: number;
+            url?: string | null;
+            code?: number;
+            fee?: number;
+            freeTrialInfo?: { start?: number; end?: number } | null;
+          }>;
+        };
+        const item = json.data?.[0];
+        if (!item) continue;
+        lastCode = item.code;
+        lastFee = item.fee;
+
+        if (item.url && isAllowedProxyUrl(item.url).ok) {
+          const isTrial = Boolean(
+            item.freeTrialInfo &&
+              typeof item.freeTrialInfo.end === 'number' &&
+              item.freeTrialInfo.end > 0,
+          );
+          if (!isTrial) {
+            return { fullUrl: item.url, code: item.code, fee: item.fee };
+          }
+          if (!trialUrl) trialUrl = item.url;
+        }
+      } catch {
+        // try next host / level
+      }
+    }
+  }
+
+  // Secondary authenticated endpoint: /api/song/enhance/player/url
+  try {
+    const res = await fetch('https://music.163.com/api/song/enhance/player/url', {
+      method: 'POST',
+      headers: {
+        'User-Agent': UA,
+        Referer: 'https://music.163.com/',
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Cookie: cookieHeader,
+      },
+      body: `ids=${encodeURIComponent(JSON.stringify([numericId]))}&br=320000`,
+      signal: AbortSignal.timeout(7000),
+    });
+    if (res.ok) {
+      const json = (await res.json()) as {
+        data?: Array<{
+          url?: string | null;
+          code?: number;
+          fee?: number;
+          freeTrialInfo?: { start?: number; end?: number } | null;
+        }>;
+      };
+      const item = json.data?.[0];
+      if (item?.url && isAllowedProxyUrl(item.url).ok) {
+        const isTrial = Boolean(
+          item.freeTrialInfo &&
+            typeof item.freeTrialInfo.end === 'number' &&
+            item.freeTrialInfo.end > 0,
+        );
+        if (!isTrial) {
+          return { fullUrl: item.url, code: item.code, fee: item.fee };
+        }
+        if (!trialUrl) trialUrl = item.url;
+      }
+    } else {
+      void res.body?.cancel().catch(() => {});
+    }
+  } catch {
+    // fall through
+  }
+
+  return { trialUrl, code: lastCode, fee: lastFee };
+}
+
 export async function searchNetEase(keyword: string, limit = 10, neteaseCookie?: string): Promise<SearchResultItem[]> {
   const query = keyword.trim();
   if (!query) return [];
@@ -176,7 +340,7 @@ export async function searchNetEase(keyword: string, limit = 10, neteaseCookie?:
           'User-Agent': UA,
           Referer: 'https://music.163.com/',
           'Content-Type': 'application/x-www-form-urlencoded',
-          Cookie: neteaseCookie ? `appver=2.0.2; ${neteaseCookie}` : 'appver=2.0.2;',
+          Cookie: buildNetEaseCookieHeader(neteaseCookie),
         },
         signal: AbortSignal.timeout(7000),
       });
@@ -1059,9 +1223,21 @@ export async function resolveTrackPlayback(
     return resolveBilibiliVideoStream(track.bvid || track.sourceId, track.cid, preferVideoMode, cookies.bilibili);
   }
 
-  // NetEase Cloud Music
+  // NetEase Cloud Music (authenticated EAPI/API first so VIP MUSIC_U cookies unlock VIP tracks)
   if (track.source === 'netease') {
     const cleanId = track.sourceId.replace(/\D/g, '');
+    const hasNetEaseAuth = Boolean(cookies.netease && cookies.netease.trim());
+
+    // 1. Authenticated NetEase EAPI / API player URL resolution (supports VIP MUSIC_U)
+    const eapiResult = await resolveNetEaseAuthenticatedUrl(cleanId, cookies.netease);
+    if (eapiResult.fullUrl && isAllowedProxyUrl(eapiResult.fullUrl).ok) {
+      return {
+        streamUrl: `/api/proxy/media?url=${encodeURIComponent(eapiResult.fullUrl)}`,
+        mediaKind: 'audio',
+      };
+    }
+
+    // 2. Fallback to public outer/url probe (works for non-VIP tracks if EAPI had a transient failure)
     const outerUrl = `https://music.163.com/song/media/outer/url?id=${cleanId}.mp3`;
     let outerPlayable = false;
     let finalMediaUrl = outerUrl;
@@ -1078,7 +1254,7 @@ export async function resolveTrackPlayback(
             'User-Agent': UA,
             Referer: 'https://music.163.com/',
             Range: 'bytes=0-1024',
-            ...(cookies.netease ? { Cookie: cookies.netease } : {}),
+            Cookie: buildNetEaseCookieHeader(cookies.netease),
           },
           signal: probeController.signal,
         });
@@ -1107,12 +1283,18 @@ export async function resolveTrackPlayback(
       };
     }
 
-    const fallback = await tryBilibiliFallback('网易云音源为VIP受限曲目');
+    // 3. Auto Bilibili fallback when enabled
+    const fallbackReason = hasNetEaseAuth
+      ? '网易云接口未返回完整版权直链（可能受版权下架、单独付费专辑或当前网络地区限制）'
+      : '网易云音源为VIP受限曲目';
+    const fallback = await tryBilibiliFallback(fallbackReason);
     if (fallback) return fallback;
 
     return {
       mediaKind: 'audio',
-      warning: '该网易云歌曲需要VIP权限或存在地区限制，可开启自动B站替补匹配或绑定网易云账号。',
+      warning: hasNetEaseAuth
+        ? '已使用你的网易云账号请求音源，但该曲目仍受版权下架、单独付费数字专辑或当前网络地区限制（海外服务器 IP 可能被网易云地区拦截），建议开启自动 B站替补匹配。'
+        : '该网易云歌曲需要VIP权限或存在地区限制，可开启自动B站替补匹配或绑定网易云账号。',
     };
   }
 
@@ -1424,7 +1606,7 @@ export async function pollNetEaseQrLogin(unikey: string): Promise<{
     return { status: 'expired', message: '二维码已失效，请重新生成' };
   }
   if (json.code === 803) {
-    const cookieParts: string[] = [];
+    const cookieMap = new Map<string, string>();
     const rawSetCookies =
       typeof res.headers.getSetCookie === 'function'
         ? res.headers.getSetCookie()
@@ -1432,16 +1614,20 @@ export async function pollNetEaseQrLogin(unikey: string): Promise<{
 
     for (const c of rawSetCookies) {
       const pair = c.split(';')[0]?.trim();
-      if (pair && pair.includes('=')) {
-        const key = pair.split('=')[0]?.trim();
-        if (key && !cookieParts.some((p) => p.startsWith(`${key}=`))) {
-          cookieParts.push(pair);
-        }
+      if (!pair) continue;
+      const eqIdx = pair.indexOf('=');
+      if (eqIdx <= 0) continue;
+      const key = pair.slice(0, eqIdx).trim();
+      const val = pair.slice(eqIdx + 1).trim();
+      if (key && val) {
+        cookieMap.set(key, val);
       }
     }
 
-    const cookieString = cookieParts.join('; ');
-    if (!cookieString.includes('MUSIC_U=')) {
+    const cookieString = Array.from(cookieMap.entries())
+      .map(([k, v]) => `${k}=${v}`)
+      .join('; ');
+    if (!cookieMap.has('MUSIC_U')) {
       throw new Error('扫码成功但未获取到网易云登录凭证，请重试');
     }
 

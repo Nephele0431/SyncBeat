@@ -563,6 +563,35 @@ export class RoomManager {
         if (sourceRoom.state.liveBridge.bilibiliRoomId) {
           room.state.liveBridge.bilibiliRoomId = sourceRoom.state.liveBridge.bilibiliRoomId;
         }
+        if (sourceRoom.secrets.bilibiliCookie && sourceRoom.state.accounts.bilibili.loggedIn) {
+          room.secrets.bilibiliCookie = sourceRoom.secrets.bilibiliCookie;
+          room.state.accounts.bilibili = { ...sourceRoom.state.accounts.bilibili };
+          sourceRoom.secrets.bilibiliCookie = undefined;
+          sourceRoom.state.accounts.bilibili = { loggedIn: false };
+        }
+        if (sourceRoom.secrets.neteaseCookie && sourceRoom.state.accounts.netease.loggedIn) {
+          room.secrets.neteaseCookie = sourceRoom.secrets.neteaseCookie;
+          room.state.accounts.netease = { ...sourceRoom.state.accounts.netease };
+          sourceRoom.secrets.neteaseCookie = undefined;
+          sourceRoom.state.accounts.netease = { loggedIn: false };
+        }
+        if (sourceRoom.secrets.qqmusicCookie && sourceRoom.state.accounts.qqmusic.loggedIn) {
+          room.secrets.qqmusicCookie = sourceRoom.secrets.qqmusicCookie;
+          room.state.accounts.qqmusic = { ...sourceRoom.state.accounts.qqmusic };
+          sourceRoom.secrets.qqmusicCookie = undefined;
+          sourceRoom.state.accounts.qqmusic = { loggedIn: false };
+        }
+        if (sourceRoom.secrets.kugouCookie && sourceRoom.state.accounts.kugou.loggedIn) {
+          room.secrets.kugouCookie = sourceRoom.secrets.kugouCookie;
+          room.state.accounts.kugou = { ...sourceRoom.state.accounts.kugou };
+          sourceRoom.secrets.kugouCookie = undefined;
+          sourceRoom.state.accounts.kugou = { loggedIn: false };
+        }
+        if (sourceRoom.secrets.foliaToken) {
+          room.secrets.foliaToken = sourceRoom.secrets.foliaToken;
+          room.state.foliaBridge = { ...sourceRoom.state.foliaBridge };
+          sourceRoom.secrets.foliaToken = undefined;
+        }
         migrated = true;
       }
     }
