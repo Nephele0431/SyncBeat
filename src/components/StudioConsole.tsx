@@ -514,9 +514,11 @@ export function StudioConsole({
               {/* Persistent Unified Audio/Video Media Player Engine (stays mounted across all tabs) */}
               <MediaPlayerEngine
                 playback={state.playback}
+                autoVipFallback={state.rules.autoVipFallback}
                 compact={activeTab !== 'console'}
                 onExpandConsole={() => setActiveTab('console')}
                 onUpdatePlayback={sync.updatePlayback}
+                onFallbackToBilibili={sync.fallbackPlaybackToBilibili}
                 onNext={() => sync.queueAction('next')}
                 onProgressSync={sync.sendPlaybackProgress}
               />

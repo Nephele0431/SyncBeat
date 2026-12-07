@@ -397,7 +397,7 @@ export async function getNetEaseSongById(songId: string, neteaseCookie?: string)
         headers: {
           'User-Agent': UA,
           Referer: 'https://music.163.com/',
-          ...(neteaseCookie ? { Cookie: neteaseCookie } : {}),
+          Cookie: buildNetEaseCookieHeader(neteaseCookie),
         },
         signal: AbortSignal.timeout(7000),
       },
@@ -438,7 +438,7 @@ export async function searchBilibiliVideo(
 ): Promise<SearchResultItem[]> {
   const query = keyword.trim();
   if (!query) return [];
-  const baseCookie = biliCookie || (await getBiliBuvidCookie());
+  const baseCookie = await buildBiliSessionCookie(biliCookie);
 
   try {
     const url = `https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword=${encodeURIComponent(query)}&page=1&page_size=${limit}`;
@@ -491,7 +491,7 @@ export async function getBilibiliVideoInfo(
   if (!bvMatch && !avMatch) return null;
 
   const queryParam = bvMatch ? `bvid=${bvMatch[1]}` : `aid=${avMatch![1]}`;
-  const baseCookie = biliCookie || (await getBiliBuvidCookie());
+  const baseCookie = await buildBiliSessionCookie(biliCookie);
 
   try {
     const res = await fetch(`https://api.bilibili.com/x/web-interface/view?${queryParam}`, {
@@ -538,7 +538,7 @@ export async function getBilibiliAudioInfo(
 ): Promise<SearchResultItem | null> {
   const sid = auIdRaw.replace(/^au/i, '').replace(/\D/g, '');
   if (!sid) return null;
-  const baseCookie = biliCookie || (await getBiliBuvidCookie());
+  const baseCookie = await buildBiliSessionCookie(biliCookie);
   try {
     const res = await fetch(
       `https://www.bilibili.com/audio/music-service-c/web/song/info?sid=${sid}`,
@@ -577,8 +577,59 @@ export async function getBilibiliAudioInfo(
 
 function extractQqUinFromCookie(cookie?: string): string {
   if (!cookie) return '0';
-  const m = cookie.match(/(?:^|;\s*)(?:uin|o_cookie|p_uin)=o?(\d+)/i);
+  const m = cookie.match(/(?:^|;\s*)(?:uin|p_uin|o_cookie|ptui_loginuin|wxuin)=o?(\d+)/i);
   return m?.[1] || '0';
+}
+
+function extractQqAuthKeyFromCookie(cookie?: string): string {
+  if (!cookie) return '';
+  const m = cookie.match(/(?:^|;\s*)(?:qqmusic_key|qm_keyst|psrf_qqaccess_token)=([^;\s]+)/i);
+  return m?.[1]?.trim() || '';
+}
+
+function parseKugouCookieFields(cookie?: string): {
+  mid: string;
+  dfid: string;
+  userid: string;
+  token: string;
+  cookieHeader: string;
+} {
+  const defaultMid = '1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d';
+  const map = new Map<string, string>();
+  if (cookie) {
+    for (const part of cookie.split(';')) {
+      const idx = part.indexOf('=');
+      if (idx <= 0) continue;
+      const k = part.slice(0, idx).trim();
+      const v = part.slice(idx + 1).trim();
+      if (k && v) map.set(k, v);
+    }
+  }
+  const mid = map.get('kg_mid') || map.get('mid') || defaultMid;
+  const dfid = map.get('kg_dfid') || map.get('dfid') || '-';
+  const userid = map.get('KugooID') || map.get('userid') || '0';
+  const token = map.get('token') || map.get('t') || '';
+
+  if (!map.has('kg_mid')) map.set('kg_mid', mid);
+  if (!map.has('kg_dfid') && dfid !== '-') map.set('kg_dfid', dfid);
+
+  const cookieHeader = Array.from(map.entries())
+    .map(([k, v]) => `${k}=${v}`)
+    .join('; ');
+  return { mid, dfid, userid, token, cookieHeader };
+}
+
+async function buildBiliSessionCookie(biliCookie?: string): Promise<string> {
+  if (!biliCookie || !biliCookie.trim()) {
+    return getBiliBuvidCookie();
+  }
+  const trimmed = biliCookie.trim();
+  const normalized = trimmed.includes('SESSDATA=') ? trimmed : `SESSDATA=${trimmed}`;
+  if (/buvid3=/i.test(normalized)) {
+    return normalized;
+  }
+  const buvid = await getBiliBuvidCookie();
+  return `${normalized}; ${buvid}`;
 }
 
 function buildQqAlbumCover(albumMid?: string): string {
@@ -593,6 +644,8 @@ export async function getQQMusicSongByMid(
 ): Promise<SearchResultItem | null> {
   const cleanMid = songmid.trim();
   if (!/^[a-zA-Z0-9]+$/.test(cleanMid)) return null;
+  const uin = extractQqUinFromCookie(qqCookie);
+  const authst = extractQqAuthKeyFromCookie(qqCookie);
   try {
     const res = await fetch('https://u.y.qq.com/cgi-bin/musicu.fcg', {
       method: 'POST',
@@ -604,6 +657,13 @@ export async function getQQMusicSongByMid(
         ...(qqCookie ? { Cookie: qqCookie } : {}),
       },
       body: JSON.stringify({
+        comm: {
+          ct: 24,
+          cv: 4747474,
+          format: 'json',
+          uin,
+          ...(authst ? { authst } : {}),
+        },
         songinfo: {
           method: 'get_song_detail_yqq',
           module: 'music.pf_song_detail_svr',
@@ -679,6 +739,9 @@ export async function searchQQMusic(
           platform: 'yqq.json',
           needNewCode: 1,
           uin: extractQqUinFromCookie(qqCookie),
+          ...(extractQqAuthKeyFromCookie(qqCookie)
+            ? { authst: extractQqAuthKeyFromCookie(qqCookie) }
+            : {}),
         },
         req: {
           method: 'DoSearchForQQMusicDesktop',
@@ -1002,25 +1065,138 @@ export interface ResolvedPlayback {
   fallbackTitle?: string;
 }
 
-export async function resolveTrackPlayback(
-  track: MediaTrack,
+async function probePlayableStream(
+  rawUrl: string,
+  referer?: string,
+  cookie?: string,
+): Promise<{ ok: boolean; finalUrl: string }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(rawUrl, {
+      method: 'GET',
+      redirect: 'follow',
+      headers: {
+        'User-Agent': UA,
+        Range: 'bytes=0-1024',
+        ...(referer ? { Referer: referer } : {}),
+        ...(cookie ? { Cookie: cookie } : {}),
+      },
+      signal: controller.signal,
+    });
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    const finalUrl = res.url || rawUrl;
+    void res.body?.cancel().catch(() => {});
+    const isMediaContent =
+      contentType.includes('audio') ||
+      contentType.includes('video') ||
+      contentType.includes('octet-stream') ||
+      contentType.includes('mpegurl') ||
+      contentType === '';
+    const ok = res.ok && isMediaContent && !finalUrl.includes('/404');
+    return { ok, finalUrl };
+  } catch {
+    return { ok: false, finalUrl: rawUrl };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function buildBilibiliFallbackQueries(titleRaw: string, artistRaw: string): string[] {
+  const title = titleRaw.trim();
+  const artist = artistRaw.trim();
+  const ignoredArtists = new Set([
+    '',
+    '未知歌手',
+    '群星',
+    'various artists',
+    '自定义外部直链',
+    'b站up主',
+    'folia 曲库',
+  ]);
+  const hasRealArtist = !ignoredArtists.has(artist.toLowerCase());
+  const primaryArtist = hasRealArtist
+    ? artist.split(/\s*[/／、,&，]\s*/)[0]?.trim() || ''
+    : '';
+  const strippedTitle = title
+    .replace(/\s*[（(【\[][^）)\]】]*(?:ver\.?|version|live|remix|cover|伴奏|纯音乐|原唱|翻唱|dj)[^）)\]】]*[）)\]】]/gi, '')
+    .replace(/\s*[-—–]\s*.*(?:ver\.?|version|piano|live|remix|cover|伴奏).*$/i, '')
+    .trim();
+
+  const candidates = [
+    hasRealArtist ? `${title} ${artist}` : title,
+    primaryArtist && primaryArtist !== artist ? `${title} ${primaryArtist}` : '',
+    title,
+    strippedTitle && strippedTitle !== title && primaryArtist ? `${strippedTitle} ${primaryArtist}` : '',
+    strippedTitle && strippedTitle !== title ? strippedTitle : '',
+  ].filter(Boolean);
+
+  return [...new Set(candidates)];
+}
+
+export async function resolveBilibiliFallbackForTrack(
+  track: Pick<MediaTrack, 'title' | 'artist' | 'bvid' | 'isVipFallback'>,
   preferVideoMode: boolean,
-  autoVipFallback: boolean,
-  cookies: ProviderAuthContext,
-): Promise<ResolvedPlayback> {
-  // Helper for automatic Bilibili fallback on VIP/copyright-restricted tracks
-  const tryBilibiliFallback = async (reasonPrefix: string): Promise<ResolvedPlayback | null> => {
-    if (!autoVipFallback) return null;
-    const searchStr = `${track.title} ${track.artist}`.trim();
-    const biliMatches = await searchBilibiliVideo(searchStr, 3, cookies.bilibili);
-    const best = biliMatches[0];
-    if (!best?.bvid) return null;
+  biliCookie: string | undefined,
+  reasonPrefix: string,
+): Promise<ResolvedPlayback | null> {
+  // If this track already matched a Bilibili BV earlier (e.g. toggling audio/video mode), reuse it directly
+  if (track.isVipFallback && track.bvid) {
     const biliResolved = await resolveBilibiliVideoStream(
-      best.bvid,
-      best.cid,
+      track.bvid,
+      undefined,
       preferVideoMode,
-      cookies.bilibili,
+      biliCookie,
     );
+    return {
+      ...biliResolved,
+      fallbackBvid: track.bvid,
+      warning: biliResolved.warning
+        ? `${reasonPrefix}，已自动匹配B站版本（${track.bvid}）；${biliResolved.warning}`
+        : `${reasonPrefix}，已自动切换至B站匹配音源（${track.bvid}）`,
+    };
+  }
+
+  const queries = buildBilibiliFallbackQueries(track.title, track.artist);
+  let biliMatches: SearchResultItem[] = [];
+
+  for (const q of queries) {
+    const found = await searchBilibiliVideo(q, 4, biliCookie);
+    if (found.length > 0) {
+      biliMatches = found;
+      break;
+    }
+  }
+
+  if (biliMatches.length === 0) return null;
+
+  let embedOnlyCandidate: { best: SearchResultItem; resolved: ResolvedPlayback } | null = null;
+
+  for (const candidate of biliMatches.slice(0, 3)) {
+    if (!candidate.bvid) continue;
+    const biliResolved = await resolveBilibiliVideoStream(
+      candidate.bvid,
+      candidate.cid,
+      preferVideoMode,
+      biliCookie,
+    );
+    if (biliResolved.streamUrl) {
+      return {
+        ...biliResolved,
+        fallbackBvid: candidate.bvid,
+        fallbackTitle: candidate.title,
+        warning: biliResolved.warning
+          ? `${reasonPrefix}，已自动匹配B站版本（${candidate.bvid}）；${biliResolved.warning}`
+          : `${reasonPrefix}，已自动切换至B站匹配音源（${candidate.bvid}）`,
+      };
+    }
+    if (!embedOnlyCandidate) {
+      embedOnlyCandidate = { best: candidate, resolved: biliResolved };
+    }
+  }
+
+  if (embedOnlyCandidate) {
+    const { best, resolved: biliResolved } = embedOnlyCandidate;
     return {
       ...biliResolved,
       fallbackBvid: best.bvid,
@@ -1029,13 +1205,38 @@ export async function resolveTrackPlayback(
         ? `${reasonPrefix}，已自动匹配B站版本（${best.bvid}）；${biliResolved.warning}`
         : `${reasonPrefix}，已自动切换至B站匹配音源（${best.bvid}）`,
     };
+  }
+
+  return null;
+}
+
+export async function resolveTrackPlayback(
+  track: MediaTrack,
+  preferVideoMode: boolean,
+  autoVipFallback: boolean,
+  cookies: ProviderAuthContext,
+): Promise<ResolvedPlayback> {
+  // Helper for automatic Bilibili fallback on VIP/copyright/unavailable tracks
+  const tryBilibiliFallback = async (reasonPrefix: string): Promise<ResolvedPlayback | null> => {
+    if (!autoVipFallback) return null;
+    return resolveBilibiliFallbackForTrack(track, preferVideoMode, cookies.bilibili, reasonPrefix);
   };
 
   // Direct track
   if (track.source === 'direct' && track.directUrl) {
+    const probe = await probePlayableStream(track.directUrl);
+    if (probe.ok) {
+      return {
+        streamUrl: track.directUrl,
+        mediaKind: track.mediaKind,
+      };
+    }
+    const fallback = await tryBilibiliFallback('外部直链暂不可用');
+    if (fallback) return fallback;
     return {
       streamUrl: track.directUrl,
       mediaKind: track.mediaKind,
+      warning: '外部直链检测不可达，若无法播放可开启自动 B站替补匹配或切歌。',
     };
   }
 
@@ -1058,88 +1259,114 @@ export async function resolveTrackPlayback(
     };
   }
 
-  // QQ Music (u.y.qq.com vkey.GetVkeyServer)
+  // QQ Music (u.y.qq.com vkey.GetVkeyServer with comm.authst + VIP quality filename negotiation)
   if (track.source === 'qqmusic') {
     const songmid = track.sourceId.trim();
     const uin = extractQqUinFromCookie(cookies.qqmusic);
+    const authst = extractQqAuthKeyFromCookie(cookies.qqmusic);
+    const hasQqAuth = Boolean(cookies.qqmusic && (authst || uin !== '0'));
     const guid = '2796982635';
-    try {
-      const vkeyRes = await fetch('https://u.y.qq.com/cgi-bin/musicu.fcg', {
-        method: 'POST',
-        headers: {
-          'User-Agent': UA,
-          Referer: 'https://y.qq.com/',
-          Origin: 'https://y.qq.com',
-          'Content-Type': 'application/json',
-          ...(cookies.qqmusic ? { Cookie: cookies.qqmusic } : {}),
-        },
-        body: JSON.stringify({
-          req_0: {
-            module: 'vkey.GetVkeyServer',
-            method: 'CgiGetVkey',
-            param: {
-              guid,
-              songmid: [songmid],
-              songtype: [0],
-              uin,
-              loginflag: 1,
-              platform: '20',
-            },
+
+    // When authenticated with QQ Music VIP cookie, request 320k MP3 (M800) -> 128k MP3 (M500) -> M4A (C400) -> auto
+    const filenameCandidates: Array<string[] | undefined> = hasQqAuth
+      ? [[`M800${songmid}.mp3`], [`M500${songmid}.mp3`], [`C400${songmid}.m4a`], undefined]
+      : [[`C400${songmid}.m4a`], undefined];
+
+    for (const filename of filenameCandidates) {
+      try {
+        const vkeyRes = await fetch('https://u.y.qq.com/cgi-bin/musicu.fcg', {
+          method: 'POST',
+          headers: {
+            'User-Agent': UA,
+            Referer: 'https://y.qq.com/',
+            Origin: 'https://y.qq.com',
+            'Content-Type': 'application/json',
+            ...(cookies.qqmusic ? { Cookie: cookies.qqmusic } : {}),
           },
-        }),
-        signal: AbortSignal.timeout(7000),
-      });
-      if (vkeyRes.ok) {
+          body: JSON.stringify({
+            comm: {
+              uin,
+              format: 'json',
+              ct: 24,
+              cv: 4747474,
+              platform: 'yqq.json',
+              ...(authst ? { authst } : {}),
+            },
+            req_0: {
+              module: 'vkey.GetVkeyServer',
+              method: 'CgiGetVkey',
+              param: {
+                guid,
+                songmid: [songmid],
+                songtype: [0],
+                uin,
+                loginflag: 1,
+                platform: '20',
+                ...(filename ? { filename } : {}),
+              },
+            },
+          }),
+          signal: AbortSignal.timeout(7000),
+        });
+        if (!vkeyRes.ok) {
+          void vkeyRes.body?.cancel().catch(() => {});
+          continue;
+        }
         const vj = (await vkeyRes.json()) as {
           req_0?: {
             data?: {
               sip?: string[];
-              midurlinfo?: Array<{ purl?: string }>;
+              midurlinfo?: Array<{ purl?: string; filename?: string }>;
             };
           };
         };
-        const purl = vj.req_0?.data?.midurlinfo?.[0]?.purl || '';
+        const info = vj.req_0?.data?.midurlinfo?.[0];
+        const purl = info?.purl || '';
         const sip =
           vj.req_0?.data?.sip?.find((s) => s.startsWith('https://')) ||
           vj.req_0?.data?.sip?.[0] ||
           'http://isure.stream.qqmusic.qq.com/';
-        if (purl) {
+        // Skip 30s VIP preview filenames (RS02 / O600 preview) when searching for full track
+        const isPreview = /^RS02/i.test(info?.filename || '') || /\/RS02/i.test(purl);
+        if (purl && !isPreview) {
           const fullUrl = `${sip.replace(/\/$/, '')}/${purl.replace(/^\//, '')}`;
           if (isAllowedProxyUrl(fullUrl).ok) {
-            return {
-              streamUrl: `/api/proxy/media?url=${encodeURIComponent(fullUrl)}`,
-              mediaKind: 'audio',
-            };
+            const probe = await probePlayableStream(fullUrl, 'https://y.qq.com/', cookies.qqmusic);
+            if (probe.ok && isAllowedProxyUrl(probe.finalUrl).ok) {
+              return {
+                streamUrl: `/api/proxy/media?url=${encodeURIComponent(probe.finalUrl)}`,
+                mediaKind: 'audio',
+              };
+            }
           }
         }
-      } else {
-        void vkeyRes.body?.cancel().catch(() => {});
+      } catch {
+        // try next quality candidate
       }
-    } catch {
-      // fall through to VIP fallback
     }
 
-    const fallback = await tryBilibiliFallback('QQ音乐音源需绿钻VIP或版权受限');
+    const fallback = await tryBilibiliFallback(
+      hasQqAuth ? 'QQ音乐账号未能获取到完整直链（可能需绿钻/数字专辑或地区受限）' : 'QQ音乐音源需绿钻VIP或版权受限',
+    );
     if (fallback) return fallback;
 
     return {
       mediaKind: 'audio',
-      warning: '该 QQ 音乐曲目需要 VIP 凭证或受版权限制，可绑定 QQ 音乐 Cookie 或开启自动 B站替补匹配。',
+      warning: hasQqAuth
+        ? '已使用你的 QQ 音乐凭证请求音源，但该曲目仍受数字专辑单独付费、绿钻状态过期或当前网络地区限制，建议开启自动 B站替补匹配。'
+        : '该 QQ 音乐曲目需要 VIP 凭证或受版权限制，可绑定 QQ 音乐 Cookie 或开启自动 B站替补匹配。',
     };
   }
 
-  // Kugou Music (wwwapi.kugou.com/yy/index.php?r=play/getdata + m.kugou.com fallback)
+  // Kugou Music (passes user's real kg_mid / kg_dfid / userid / token and filters out 60s VIP previews)
   if (track.source === 'kugou') {
     const hash = track.sourceId.trim();
     const albumId = track.extraId || '';
-    const defaultMid = '1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d';
-    const kgCookie =
-      cookies.kugou && cookies.kugou.includes('kg_mid=')
-        ? cookies.kugou
-        : `${cookies.kugou ? `${cookies.kugou}; ` : ''}kg_mid=${defaultMid}; kg_dfid=${defaultMid}`;
+    const kg = parseKugouCookieFields(cookies.kugou);
+    const hasKugouAuth = Boolean(cookies.kugou && (kg.token || kg.userid !== '0'));
 
     const candidateUrls = [
-      `https://wwwapi.kugou.com/yy/index.php?r=play/getdata&hash=${encodeURIComponent(hash)}${albumId ? `&album_id=${encodeURIComponent(albumId)}` : ''}&mid=${defaultMid}`,
+      `https://wwwapi.kugou.com/yy/index.php?r=play/getdata&hash=${encodeURIComponent(hash)}${albumId ? `&album_id=${encodeURIComponent(albumId)}` : ''}&dfid=${encodeURIComponent(kg.dfid)}&mid=${encodeURIComponent(kg.mid)}&platid=4`,
       `https://m.kugou.com/app/i/getSongInfo.php?cmd=playInfo&hash=${encodeURIComponent(hash)}`,
     ];
 
@@ -1149,7 +1376,7 @@ export async function resolveTrackPlayback(
           headers: {
             'User-Agent': UA,
             Referer: 'https://www.kugou.com/',
-            Cookie: kgCookie,
+            Cookie: kg.cookieHeader,
           },
           signal: AbortSignal.timeout(7000),
         });
@@ -1160,61 +1387,91 @@ export async function resolveTrackPlayback(
         const json = (await res.json()) as {
           url?: string;
           backup_url?: string[];
-          data?: { play_url?: string; play_backup_url?: string };
+          privilege?: number;
+          data?: {
+            play_url?: string;
+            play_backup_url?: string;
+            is_free_part?: number;
+          };
         };
+        // Reject 60s VIP trial preview clips so VIP fallback or next endpoint can run
+        if (json.data?.is_free_part === 1) {
+          continue;
+        }
         const rawPlayUrl =
           json.data?.play_url || json.data?.play_backup_url || json.url || json.backup_url?.[0] || '';
         if (rawPlayUrl && isAllowedProxyUrl(rawPlayUrl).ok) {
-          return {
-            streamUrl: `/api/proxy/media?url=${encodeURIComponent(rawPlayUrl)}`,
-            mediaKind: 'audio',
-          };
+          const probe = await probePlayableStream(rawPlayUrl, 'https://www.kugou.com/', kg.cookieHeader);
+          if (probe.ok && isAllowedProxyUrl(probe.finalUrl).ok) {
+            return {
+              streamUrl: `/api/proxy/media?url=${encodeURIComponent(probe.finalUrl)}`,
+              mediaKind: 'audio',
+            };
+          }
         }
       } catch {
         // try next endpoint
       }
     }
 
-    const fallback = await tryBilibiliFallback('酷狗音乐音源需VIP或地区受限');
+    const fallback = await tryBilibiliFallback(
+      hasKugouAuth ? '酷狗账号未能获取到完整直链（可能为试听片段或地区受限）' : '酷狗音乐音源需VIP或地区受限',
+    );
     if (fallback) return fallback;
 
     return {
       mediaKind: 'audio',
-      warning: '该酷狗音乐曲目需 VIP 凭证或受地区限制，可绑定酷狗 Cookie 或开启自动 B站替补匹配。',
+      warning: hasKugouAuth
+        ? '已使用你的酷狗凭证请求音源，但该曲目仍仅返回试听片段或受版权/地区限制，建议更新酷狗 Cookie 或开启自动 B站替补匹配。'
+        : '该酷狗音乐曲目需 VIP 凭证或受地区限制，可绑定酷狗 Cookie 或开启自动 B站替补匹配。',
     };
   }
 
-  // Bilibili Audio (au...)
+  // Bilibili Audio (au..., unlocks quality=3 lossless/320k when logged in with Bilibili VIP)
   if (track.source === 'bilibili_audio') {
     const sid = track.sourceId.replace(/^au/i, '').replace(/\D/g, '');
-    const baseCookie = cookies.bilibili || (await getBiliBuvidCookie());
-    try {
-      const res = await fetch(
-        `https://www.bilibili.com/audio/music-service-c/web/url?sid=${sid}&privilege=2&quality=2`,
-        {
-          headers: buildBiliHeaders(baseCookie),
-          signal: AbortSignal.timeout(7000),
-        },
-      );
-      if (res.ok) {
-        const json = (await res.json()) as {
-          code?: number;
-          data?: { cdns?: string[] };
-        };
-        const cdnUrl = json.data?.cdns?.[0];
-        if (cdnUrl && isAllowedProxyUrl(cdnUrl).ok) {
-          return {
-            streamUrl: `/api/proxy/media?url=${encodeURIComponent(cdnUrl)}`,
-            mediaKind: 'audio',
+    const baseCookie = await buildBiliSessionCookie(cookies.bilibili);
+    const qualities = cookies.bilibili ? [3, 2] : [2];
+    for (const quality of qualities) {
+      try {
+        const res = await fetch(
+          `https://www.bilibili.com/audio/music-service-c/web/url?sid=${sid}&privilege=2&quality=${quality}`,
+          {
+            headers: buildBiliHeaders(baseCookie),
+            signal: AbortSignal.timeout(7000),
+          },
+        );
+        if (res.ok) {
+          const json = (await res.json()) as {
+            code?: number;
+            data?: { cdns?: string[] };
           };
+          const cdnUrl = json.data?.cdns?.[0];
+          if (cdnUrl && isAllowedProxyUrl(cdnUrl).ok) {
+            const probe = await probePlayableStream(cdnUrl, 'https://www.bilibili.com/', baseCookie);
+            if (probe.ok && isAllowedProxyUrl(probe.finalUrl).ok) {
+              return {
+                streamUrl: `/api/proxy/media?url=${encodeURIComponent(probe.finalUrl)}`,
+                mediaKind: 'audio',
+              };
+            }
+          }
+        } else {
+          void res.body?.cancel().catch(() => {});
         }
+      } catch {
+        // try next quality
       }
-    } catch {
-      // fall through
     }
+
+    const fallback = await tryBilibiliFallback('B站音频直链暂不可用');
+    if (fallback) return fallback;
+
     return {
       mediaKind: 'audio',
-      warning: 'B站音频直链解析受限，请尝试扫码登录B站账号以解锁高清音源。',
+      warning: cookies.bilibili
+        ? '已使用你的B站账号请求音频直链，但该曲目暂不可用或受地区限制。'
+        : 'B站音频直链解析受限，请尝试扫码登录B站账号或开启自动 B站替补匹配。',
     };
   }
 
@@ -1227,58 +1484,26 @@ export async function resolveTrackPlayback(
   if (track.source === 'netease') {
     const cleanId = track.sourceId.replace(/\D/g, '');
     const hasNetEaseAuth = Boolean(cookies.netease && cookies.netease.trim());
+    const neCookieHeader = buildNetEaseCookieHeader(cookies.netease);
 
     // 1. Authenticated NetEase EAPI / API player URL resolution (supports VIP MUSIC_U)
     const eapiResult = await resolveNetEaseAuthenticatedUrl(cleanId, cookies.netease);
     if (eapiResult.fullUrl && isAllowedProxyUrl(eapiResult.fullUrl).ok) {
-      return {
-        streamUrl: `/api/proxy/media?url=${encodeURIComponent(eapiResult.fullUrl)}`,
-        mediaKind: 'audio',
-      };
+      const probe = await probePlayableStream(eapiResult.fullUrl, 'https://music.163.com/', neCookieHeader);
+      if (probe.ok && isAllowedProxyUrl(probe.finalUrl).ok) {
+        return {
+          streamUrl: `/api/proxy/media?url=${encodeURIComponent(probe.finalUrl)}`,
+          mediaKind: 'audio',
+        };
+      }
     }
 
     // 2. Fallback to public outer/url probe (works for non-VIP tracks if EAPI had a transient failure)
     const outerUrl = `https://music.163.com/song/media/outer/url?id=${cleanId}.mp3`;
-    let outerPlayable = false;
-    let finalMediaUrl = outerUrl;
-
-    try {
-      const probeController = new AbortController();
-      const probeTimer = setTimeout(() => probeController.abort(), 6000);
-      let probe: Response;
-      try {
-        probe = await fetch(outerUrl, {
-          method: 'GET',
-          redirect: 'follow',
-          headers: {
-            'User-Agent': UA,
-            Referer: 'https://music.163.com/',
-            Range: 'bytes=0-1024',
-            Cookie: buildNetEaseCookieHeader(cookies.netease),
-          },
-          signal: probeController.signal,
-        });
-      } finally {
-        clearTimeout(probeTimer);
-      }
-      const contentType = probe.headers.get('content-type') || '';
-      const resolvedUrl = probe.url || outerUrl;
-      void probe.body?.cancel().catch(() => {});
-      if (
-        probe.ok &&
-        (contentType.includes('audio') || contentType.includes('octet-stream')) &&
-        !resolvedUrl.includes('/404')
-      ) {
-        outerPlayable = true;
-        finalMediaUrl = resolvedUrl;
-      }
-    } catch {
-      outerPlayable = false;
-    }
-
-    if (outerPlayable && isAllowedProxyUrl(finalMediaUrl).ok) {
+    const outerProbe = await probePlayableStream(outerUrl, 'https://music.163.com/', neCookieHeader);
+    if (outerProbe.ok && isAllowedProxyUrl(outerProbe.finalUrl).ok) {
       return {
-        streamUrl: `/api/proxy/media?url=${encodeURIComponent(finalMediaUrl)}`,
+        streamUrl: `/api/proxy/media?url=${encodeURIComponent(outerProbe.finalUrl)}`,
         mediaKind: 'audio',
       };
     }
@@ -1310,7 +1535,8 @@ async function resolveBilibiliVideoStream(
   preferVideoMode: boolean,
   biliCookie?: string,
 ): Promise<ResolvedPlayback> {
-  const baseCookie = biliCookie || (await getBiliBuvidCookie());
+  const baseCookie = await buildBiliSessionCookie(biliCookie);
+  const isLoggedIn = Boolean(biliCookie && biliCookie.trim());
   let cid = knownCid;
 
   if (!cid) {
@@ -1328,42 +1554,69 @@ async function resolveBilibiliVideoStream(
     };
   }
 
-  try {
-    // Request MP4 (fnval=1) when video mode is preferred so single <video> plays audio+video seamlessly,
-    // or DASH (fnval=16) when audio-only mode is preferred for lightweight pure audio streaming!
-    const fnval = preferVideoMode ? 1 : 16;
-    const qn = biliCookie ? 80 : 64;
-    const playRes = await fetch(
-      `https://api.bilibili.com/x/player/playurl?bvid=${encodeURIComponent(bvid)}&cid=${cid}&qn=${qn}&fnval=${fnval}&platform=html5&high_quality=1`,
-      {
+  // Do NOT pass platform=html5 for DASH/authenticated requests, because platform=html5 ignores SESSDATA VIP
+  // and forces low-bitrate public MP4 fallback.
+  const queryUrls = preferVideoMode
+    ? isLoggedIn
+      ? [
+          `https://api.bilibili.com/x/player/playurl?bvid=${encodeURIComponent(bvid)}&cid=${cid}&qn=80&fnval=1&fourk=1&high_quality=1`,
+          `https://api.bilibili.com/x/player/playurl?bvid=${encodeURIComponent(bvid)}&cid=${cid}&qn=64&fnval=1&platform=html5&high_quality=1`,
+        ]
+      : [
+          `https://api.bilibili.com/x/player/playurl?bvid=${encodeURIComponent(bvid)}&cid=${cid}&qn=64&fnval=1&platform=html5&high_quality=1`,
+        ]
+    : [
+        `https://api.bilibili.com/x/player/playurl?bvid=${encodeURIComponent(bvid)}&cid=${cid}&qn=${isLoggedIn ? 112 : 64}&fnval=4048&fourk=1`,
+        `https://api.bilibili.com/x/player/playurl?bvid=${encodeURIComponent(bvid)}&cid=${cid}&qn=64&fnval=1&platform=html5&high_quality=1`,
+      ];
+
+  for (const playUrl of queryUrls) {
+    try {
+      const playRes = await fetch(playUrl, {
         headers: buildBiliHeaders(baseCookie),
         signal: AbortSignal.timeout(7000),
-      },
-    );
+      });
 
-    if (playRes.ok) {
+      if (!playRes.ok) {
+        void playRes.body?.cancel().catch(() => {});
+        continue;
+      }
       const json = (await playRes.json()) as {
         code?: number;
         data?: {
           durl?: Array<{ url?: string; backup_url?: string[] }>;
           dash?: {
+            flac?: {
+              audio?: { baseUrl?: string; base_url?: string; bandwidth?: number } | null;
+            } | null;
             audio?: Array<{ baseUrl?: string; base_url?: string; bandwidth?: number }>;
           };
         };
       };
 
       if (json.code === 0 && json.data) {
-        if (!preferVideoMode && json.data.dash?.audio?.length) {
-          const sortedAudio = [...json.data.dash.audio].sort(
-            (a, b) => (b.bandwidth || 0) - (a.bandwidth || 0),
-          );
-          const audioUrl = sortedAudio[0]?.baseUrl || sortedAudio[0]?.base_url;
-          if (audioUrl && isAllowedProxyUrl(audioUrl).ok) {
+        if (!preferVideoMode) {
+          // Prefer Hi-Res FLAC audio when logged-in VIP unlocks it, then highest-bandwidth DASH audio
+          const flacUrl = json.data.dash?.flac?.audio?.baseUrl || json.data.dash?.flac?.audio?.base_url;
+          if (flacUrl && isAllowedProxyUrl(flacUrl).ok) {
             return {
-              streamUrl: `/api/proxy/media?url=${encodeURIComponent(audioUrl)}`,
+              streamUrl: `/api/proxy/media?url=${encodeURIComponent(flacUrl)}`,
               mediaKind: 'audio',
               embedUrl,
             };
+          }
+          if (json.data.dash?.audio?.length) {
+            const sortedAudio = [...json.data.dash.audio].sort(
+              (a, b) => (b.bandwidth || 0) - (a.bandwidth || 0),
+            );
+            const audioUrl = sortedAudio[0]?.baseUrl || sortedAudio[0]?.base_url;
+            if (audioUrl && isAllowedProxyUrl(audioUrl).ok) {
+              return {
+                streamUrl: `/api/proxy/media?url=${encodeURIComponent(audioUrl)}`,
+                mediaKind: 'audio',
+                embedUrl,
+              };
+            }
           }
         }
 
@@ -1376,9 +1629,9 @@ async function resolveBilibiliVideoStream(
           };
         }
       }
+    } catch {
+      // try next playurl variant
     }
-  } catch {
-    // fallback to iframe embed
   }
 
   return {
@@ -1454,8 +1707,8 @@ export async function pollBiliQrLogin(qrcodeKey: string): Promise<{
     return { status: 'expired', message: '二维码已失效，请重新生成' };
   }
   if (pollCode === 0) {
-    const cookieParts: string[] = [];
-    // Extract from Set-Cookie headers
+    const cookieMap = new Map<string, string>();
+    // Extract from Set-Cookie headers (latest non-empty value wins)
     const rawSetCookies =
       typeof res.headers.getSetCookie === 'function'
         ? res.headers.getSetCookie()
@@ -1463,8 +1716,13 @@ export async function pollBiliQrLogin(qrcodeKey: string): Promise<{
 
     for (const c of rawSetCookies) {
       const pair = c.split(';')[0]?.trim();
-      if (pair && pair.includes('=')) {
-        cookieParts.push(pair);
+      if (!pair) continue;
+      const eqIdx = pair.indexOf('=');
+      if (eqIdx <= 0) continue;
+      const key = pair.slice(0, eqIdx).trim();
+      const val = pair.slice(eqIdx + 1).trim();
+      if (key && val) {
+        cookieMap.set(key, val);
       }
     }
 
@@ -1473,9 +1731,9 @@ export async function pollBiliQrLogin(qrcodeKey: string): Promise<{
       try {
         const u = new URL(json.data.url);
         for (const key of ['SESSDATA', 'bili_jct', 'DedeUserID', 'DedeUserID__ckMd5']) {
-          const val = u.searchParams.get(key);
-          if (val && !cookieParts.some((p) => p.startsWith(`${key}=`))) {
-            cookieParts.push(`${key}=${val}`);
+          const val = u.searchParams.get(key)?.trim();
+          if (val && !cookieMap.has(key)) {
+            cookieMap.set(key, val);
           }
         }
       } catch {
@@ -1483,7 +1741,9 @@ export async function pollBiliQrLogin(qrcodeKey: string): Promise<{
       }
     }
 
-    const cookieString = cookieParts.join('; ');
+    const cookieString = Array.from(cookieMap.entries())
+      .map(([k, v]) => `${k}=${v}`)
+      .join('; ');
     const profile = await verifyBilibiliCookie(cookieString);
     return {
       status: 'confirmed',

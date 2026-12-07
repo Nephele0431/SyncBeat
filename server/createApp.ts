@@ -278,6 +278,14 @@ export function createSyncBeatApp(): SyncBeatAppBundle {
     res.json(state);
   });
 
+  app.post('/api/rooms/:roomCode/playback/fallback', async (req, res) => {
+    const code = requireHost(req, res);
+    if (!code) return;
+    const trackId = req.body?.trackId ? String(req.body.trackId) : undefined;
+    const result = await roomManager.fallbackCurrentTrackToBilibili(code, trackId);
+    res.json(result);
+  });
+
   // ==========================================
   // Rules, Overlay & Idle Playlist
   // ==========================================

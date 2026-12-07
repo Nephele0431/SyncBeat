@@ -16,6 +16,7 @@ import { CoverArt } from './CoverArt';
 
 interface MediaPlayerEngineProps {
   playback: PlaybackState;
+  autoVipFallback?: boolean;
   compact?: boolean;
   onExpandConsole?: () => void;
   onUpdatePlayback: (
@@ -27,15 +28,18 @@ interface MediaPlayerEngineProps {
       preferVideoMode: boolean;
     }>,
   ) => Promise<unknown>;
+  onFallbackToBilibili?: (trackId?: string) => Promise<boolean>;
   onNext: () => Promise<unknown>;
   onProgressSync: (positionSec: number) => void;
 }
 
 export function MediaPlayerEngine({
   playback,
+  autoVipFallback = true,
   compact = false,
   onExpandConsole,
   onUpdatePlayback,
+  onFallbackToBilibili,
   onNext,
   onProgressSync,
 }: MediaPlayerEngineProps) {
@@ -46,6 +50,7 @@ export function MediaPlayerEngine({
   const [mediaError, setMediaError] = useState('');
   const [useEmbedFallback, setUseEmbedFallback] = useState(false);
   const lastSyncRef = useRef(0);
+  const fallbackAttemptedTrackRef = useRef<string | null>(null);
 
   const track = playback.currentTrack;
   const hasStream = Boolean(playback.resolvedStreamUrl && isSafeMediaHref(playback.resolvedStreamUrl));
@@ -125,9 +130,34 @@ export function MediaPlayerEngine({
     if (hasEmbed) {
       setUseEmbedFallback(true);
       setMediaError('');
-    } else {
-      setMediaError('当前音源流加载受阻，可点击切歌或切换登录态后重试');
+      return;
     }
+
+    if (
+      track &&
+      autoVipFallback &&
+      onFallbackToBilibili &&
+      track.source !== 'bilibili_video' &&
+      !track.isVipFallback &&
+      fallbackAttemptedTrackRef.current !== track.id
+    ) {
+      fallbackAttemptedTrackRef.current = track.id;
+      setMediaError('当前音源流加载受阻，正在自动尝试切换至 B站替补音源…');
+      void onFallbackToBilibili(track.id)
+        .then((ok) => {
+          if (ok) {
+            setMediaError('');
+          } else {
+            setMediaError('当前音源流加载受阻且未匹配到可用 B站替补音源，可点击切歌重试');
+          }
+        })
+        .catch(() => {
+          setMediaError('当前音源流加载受阻，可点击切歌或切换登录态后重试');
+        });
+      return;
+    }
+
+    setMediaError('当前音源流加载受阻，可点击切歌或切换登录态后重试');
   };
 
   const totalDuration = localDuration || track?.durationSec || 0;

@@ -26,6 +26,7 @@ import {
 import {
   type ProviderAuthContext,
   parseDirectInputOrSearch,
+  resolveBilibiliFallbackForTrack,
   resolveTrackPlayback,
 } from './mediaProviders.ts';
 
@@ -1053,6 +1054,7 @@ export class RoomManager {
 
     if (resolved.fallbackBvid) {
       track.isVipFallback = true;
+      track.bvid = resolved.fallbackBvid;
       track.fallbackNote = `自动匹配 B站 ${resolved.fallbackBvid}`;
     }
 
@@ -1124,14 +1126,20 @@ export class RoomManager {
       updatedAt: Date.now(),
     };
 
-    // Re-resolve current Bilibili track if user switched between Audio and Video mode
+    // Re-resolve current track if user switched between Audio and Video mode
     if (modeChanged && room.state.playback.currentTrack) {
+      const current = room.state.playback.currentTrack;
       const resolved = await resolveTrackPlayback(
-        room.state.playback.currentTrack,
+        current,
         room.state.playback.preferVideoMode,
         room.state.rules.autoVipFallback,
         this.getProviderAuthContext(room.state.roomCode),
       );
+      if (resolved.fallbackBvid) {
+        current.isVipFallback = true;
+        current.bvid = resolved.fallbackBvid;
+        current.fallbackNote = `自动匹配 B站 ${resolved.fallbackBvid}`;
+      }
       room.state.playback.resolvedStreamUrl = resolved.streamUrl;
       room.state.playback.resolvedMediaKind = resolved.mediaKind;
       room.state.playback.resolvedEmbedUrl = resolved.embedUrl;
@@ -1154,6 +1162,57 @@ export class RoomManager {
 
     this.broadcast(room, { type: 'playback:update', payload: room.state.playback });
     return room.state;
+  }
+
+  async fallbackCurrentTrackToBilibili(
+    rawCode: string,
+    trackId?: string,
+  ): Promise<{ ok: boolean; state: RoomState }> {
+    const room = this.getOrCreateRoom(rawCode);
+    const current = room.state.playback.currentTrack;
+    if (
+      !current ||
+      (trackId && current.id !== trackId) ||
+      !room.state.rules.autoVipFallback ||
+      current.source === 'bilibili_video' ||
+      current.isVipFallback
+    ) {
+      return { ok: false, state: room.state };
+    }
+
+    const authCtx = this.getProviderAuthContext(room.state.roomCode);
+    const fallback = await resolveBilibiliFallbackForTrack(
+      current,
+      room.state.playback.preferVideoMode,
+      authCtx.bilibili,
+      '原音源播放流加载失败',
+    );
+
+    if (!fallback) {
+      return { ok: false, state: room.state };
+    }
+
+    current.isVipFallback = true;
+    if (fallback.fallbackBvid) {
+      current.bvid = fallback.fallbackBvid;
+      current.fallbackNote = `自动匹配 B站 ${fallback.fallbackBvid}`;
+    }
+
+    room.state.playback = {
+      ...room.state.playback,
+      currentTrack: current,
+      isPlaying: true,
+      positionSec: 0,
+      updatedAt: Date.now(),
+      resolvedStreamUrl: fallback.streamUrl,
+      resolvedMediaKind: fallback.mediaKind,
+      resolvedEmbedUrl: fallback.embedUrl,
+      streamWarning: fallback.warning,
+    };
+
+    this.schedulePersist();
+    this.broadcastRoomState(room);
+    return { ok: true, state: room.state };
   }
 
   mutateQueue(
@@ -1470,11 +1529,23 @@ export class RoomManager {
         return { handled: true, resultNote: note };
       }
 
-      const results = await parseDirectInputOrSearch(
-        query,
-        preferredSource,
-        this.getProviderAuthContext(room.state.roomCode),
-      );
+      const authCtx = this.getProviderAuthContext(room.state.roomCode);
+      let results = await parseDirectInputOrSearch(query, preferredSource, authCtx);
+      let fellBackToBiliSearch = false;
+
+      if (
+        results.length === 0 &&
+        rules.autoVipFallback &&
+        preferredSource !== 'bilibili_video' &&
+        preferredSource !== 'bilibili_audio' &&
+        preferredSource !== 'auto'
+      ) {
+        const biliResults = await parseDirectInputOrSearch(query, 'bilibili_video', authCtx);
+        if (biliResults.length > 0) {
+          results = biliResults;
+          fellBackToBiliSearch = true;
+        }
+      }
 
       if (results.length === 0) {
         const note = `未搜索到「${query}」相关音源`;
@@ -1498,6 +1569,11 @@ export class RoomManager {
         guardLevel,
       });
 
+      const finalResultNote =
+        fellBackToBiliSearch && enqueueRes.ok
+          ? `原音源未命中，已自动切换B站音源：${enqueueRes.message}`
+          : enqueueRes.message;
+
       this.pushDanmakuEvent(room, {
         id: `dm-${crypto.randomUUID()}`,
         type: 'command',
@@ -1505,11 +1581,11 @@ export class RoomManager {
         uid,
         guardLevel,
         content,
-        resultNote: enqueueRes.message,
+        resultNote: finalResultNote,
         accepted: enqueueRes.ok,
         timestamp: Date.now(),
       });
-      return { handled: true, resultNote: enqueueRes.message };
+      return { handled: true, resultNote: finalResultNote };
     }
 
     // 2. Skip command (切歌)

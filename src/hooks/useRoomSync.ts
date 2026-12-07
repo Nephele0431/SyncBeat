@@ -363,6 +363,21 @@ export function useRoomSync(
     [apiFetch, roomCode],
   );
 
+  const fallbackPlaybackToBilibili = useCallback(
+    async (trackId?: string) => {
+      const res = await apiFetch<{ ok: boolean; state: RoomState }>(
+        `/api/rooms/${encodeURIComponent(roomCode)}/playback/fallback`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ trackId }),
+        },
+      );
+      setRoomState(res.state);
+      return res.ok;
+    },
+    [apiFetch, roomCode],
+  );
+
   const updateRules = useCallback(
     async (patch: Partial<RequestRuleConfig>) => {
       const state = await apiFetch<RoomState>(
@@ -701,6 +716,7 @@ export function useRoomSync(
     enqueueTrack,
     queueAction,
     updatePlayback,
+    fallbackPlaybackToBilibili,
     updateRules,
     updateOverlay,
     updateRoomName,
