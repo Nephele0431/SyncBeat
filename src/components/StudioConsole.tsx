@@ -48,7 +48,7 @@ import { AccountsPanel, PortabilityPanel, UpdaterPanel } from './AccountAndPorta
 import { CoverArt } from './CoverArt';
 import { DesktopTitleBar } from './DesktopTitleBar';
 import { MediaPlayerEngine } from './MediaPlayerEngine';
-import { ObsOverlayRenderer } from './ObsOverlayView';
+import { ObsOverlayPreviewStage } from './ObsOverlayView';
 
 type ConsoleTab =
   | 'console'
@@ -1598,8 +1598,8 @@ export function StudioConsole({
                       </a>
                     </div>
 
-                    <div className="flex-1 min-h-[380px] p-6 obs-checkerboard flex items-center justify-center overflow-x-auto bg-slate-200/50 dark:bg-slate-950">
-                      <ObsOverlayRenderer roomState={state} skinMods={skinMods.mods} previewMode />
+                    <div className="flex-1 min-h-[400px] p-5 obs-checkerboard flex items-center justify-center bg-slate-200/50 dark:bg-slate-950">
+                      <ObsOverlayPreviewStage roomState={state} skinMods={skinMods.mods} />
                     </div>
                   </section>
 

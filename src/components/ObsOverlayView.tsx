@@ -1,4 +1,4 @@
-import { type CSSProperties, useEffect, useState } from 'react';
+import { type CSSProperties, useEffect, useRef, useState } from 'react';
 import { useRoomSync } from '../hooks/useRoomSync';
 import { useSkinMods } from '../hooks/useSkinMods';
 import type {
@@ -11,6 +11,11 @@ import type {
 } from '../types';
 import { formatDuration, formatSourceLabel, isSafeMediaHref } from '../utils/format';
 import { CoverArt } from './CoverArt';
+
+export const OVERLAY_DIMENSIONS: Record<OverlayLayoutMode, { width: number; height: number }> = {
+  vertical: { width: 480, height: 320 },
+  horizontal: { width: 600, height: 240 },
+};
 
 interface ObsOverlayRendererProps {
   roomState: RoomState;
@@ -26,8 +31,11 @@ const SUPPORTED_SOURCES_HINT = '支持网易云 · QQ音乐 · 酷狗 · B站 ·
 function buildModContainerStyle(
   mod: OverlaySkinMod | undefined,
   fontScale: number,
+  dims: { width: number; height: number },
 ): CSSProperties {
   const base: CSSProperties = {
+    width: `${dims.width}px`,
+    height: `${dims.height}px`,
     fontSize: `${Math.round((fontScale || 1) * 100)}%`,
   };
   if (!mod) return base;
@@ -59,6 +67,7 @@ export function ObsOverlayRenderer({
   const layoutMode: OverlayLayoutMode =
     layoutOverride || (overlay.layoutMode === 'horizontal' ? 'horizontal' : 'vertical');
   const isHorizontal = layoutMode === 'horizontal';
+  const dims = OVERLAY_DIMENSIONS[layoutMode];
   const activeMod = skinMods.find((m) => m.id === rawSkin);
   const layout: BuiltinOverlaySkin = activeMod
     ? activeMod.baseLayout
@@ -86,13 +95,11 @@ export function ObsOverlayRenderer({
 
   const totalDur = track?.durationSec || 0;
   const pct = totalDur > 0 ? Math.min(100, (displayPos / totalDur) * 100) : 0;
-  const maxUpcoming = isHorizontal
-    ? Math.min(4, Math.max(1, overlay.upcomingCount || 3))
-    : Math.max(1, overlay.upcomingCount || 3);
+  const maxUpcoming = Math.max(1, overlay.upcomingCount || 3);
   const upcoming = queue.slice(0, maxUpcoming);
   const accent = overlay.accentColor || activeMod?.tokens.accentColor || '#e11d48';
 
-  const containerStyle = buildModContainerStyle(activeMod, overlay.fontScale || 1);
+  const containerStyle = buildModContainerStyle(activeMod, overlay.fontScale || 1, dims);
   const secondaryStyle: CSSProperties | undefined = activeMod?.tokens.textSecondary
     ? { color: activeMod.tokens.textSecondary }
     : undefined;
@@ -114,111 +121,134 @@ export function ObsOverlayRenderer({
       <div
         data-skin-mod={activeMod?.id}
         data-overlay-layout={layoutMode}
-        className={`w-full ${isHorizontal ? 'max-w-[568px]' : 'max-w-[680px]'} rounded-xl bg-slate-950/82 backdrop-blur-md border border-white/12 text-white px-4 py-3 shadow-lg`}
+        className={`shrink-0 box-border overflow-hidden rounded-xl bg-slate-950/84 backdrop-blur-md border border-white/12 text-white p-5 ${
+          isHorizontal ? 'flex items-stretch gap-5' : 'flex flex-col'
+        }`}
         style={containerStyle}
       >
-        <div className={isHorizontal && overlay.showUpcoming ? 'flex items-stretch gap-4' : ''}>
-          <div className="flex-1 min-w-0 flex items-center gap-3.5">
+        <div
+          className={
+            isHorizontal
+              ? 'flex-1 min-w-0 flex flex-col justify-between gap-3'
+              : `flex flex-col gap-3.5 ${overlay.showUpcoming ? '' : 'my-auto'}`
+          }
+        >
+          <div className="flex items-center gap-3.5 min-w-0">
             {overlay.showCover && (
               <div data-skin-role="cover" className="rounded-md shrink-0 overflow-hidden">
                 <CoverArt
                   src={track?.coverUrl}
                   alt={track?.title || '待播'}
                   source={track?.source}
-                  className="w-11 h-11"
+                  className={overlay.showUpcoming ? 'w-14 h-14' : 'w-20 h-20'}
                   roundedClass="rounded-md"
                 />
               </div>
             )}
             <div className="flex-1 min-w-0">
-              <div className="flex items-baseline justify-between gap-3">
-                <p
-                  data-skin-role="title"
-                  className="text-sm font-semibold truncate"
-                  style={primaryTextStyle}
-                >
-                  {track ? track.title : `发送「${requestCommand} 歌名」加入点歌单`}
-                </p>
-                <span
-                  data-skin-role="meta"
-                  className="text-xs font-mono tabular-nums text-slate-300 shrink-0"
-                  style={mutedStyle}
-                >
-                  {formatDuration(displayPos)} / {formatDuration(totalDur)}
-                </span>
-              </div>
               <div
-                data-skin-role="artist"
-                className="flex items-center justify-between gap-2 text-xs text-slate-300/85 mt-0.5"
-                style={secondaryStyle}
+                data-skin-role="meta"
+                className="flex items-center justify-between gap-2 text-[11px] text-slate-300/80"
+                style={mutedStyle}
               >
                 <span className="truncate">
-                  {track ? `${track.artist} · ${formatSourceLabel(track.source)}` : SUPPORTED_SOURCES_HINT}
+                  {track ? formatSourceLabel(track.source) : '待播中'}
+                  {overlay.showRequester && track ? ` · 点歌 ${track.requesterName}` : ''}
                 </span>
-                {overlay.showRequester && track && (
-                  <span className="shrink-0 text-slate-200" style={secondaryStyle}>
-                    点歌：{track.requesterName}
+                {!isHorizontal && (
+                  <span className="font-mono tabular-nums shrink-0">
+                    {formatDuration(displayPos)} / {formatDuration(totalDur)}
                   </span>
                 )}
               </div>
-              <div
-                data-skin-role="progress-track"
-                className="w-full h-1 bg-white/15 rounded-full overflow-hidden mt-2"
-                style={trackBgStyle}
+              <p
+                data-skin-role="title"
+                className="text-base font-semibold truncate mt-0.5"
+                style={primaryTextStyle}
               >
-                <div
-                  data-skin-role="progress-fill"
-                  className="h-full rounded-full transition-[width] duration-500"
-                  style={{ width: `${pct}%`, backgroundColor: accent }}
-                />
-              </div>
+                {track ? track.title : `发送「${requestCommand} 歌名」加入点歌单`}
+              </p>
+              <p
+                data-skin-role="artist"
+                className="text-xs text-slate-300/85 truncate mt-0.5"
+                style={secondaryStyle}
+              >
+                {track ? track.artist : SUPPORTED_SOURCES_HINT}
+              </p>
             </div>
           </div>
 
-          {isHorizontal && overlay.showUpcoming && (
+          <div className="space-y-1.5">
             <div
-              data-skin-role="queue"
-              className="w-[204px] shrink-0 pl-3.5 border-l border-white/10 flex flex-col justify-center"
-              style={dividerStyle}
+              data-skin-role="progress-track"
+              className="w-full h-1 bg-white/15 rounded-full overflow-hidden"
+              style={trackBgStyle}
             >
               <div
-                className="flex items-center justify-between text-[10px] text-slate-400 mb-1"
+                data-skin-role="progress-fill"
+                className="h-full rounded-full transition-[width] duration-500"
+                style={{ width: `${pct}%`, backgroundColor: accent }}
+              />
+            </div>
+            {isHorizontal && (
+              <div
+                className="flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-300/85"
                 style={mutedStyle}
               >
-                <span>待播队列</span>
-                <span className="font-mono tabular-nums">共 {queue.length} 首</span>
+                <span>{formatDuration(displayPos)}</span>
+                <span>{formatDuration(totalDur)}</span>
               </div>
-              {upcoming.length === 0 ? (
-                <p className="text-[11px] text-slate-400 truncate" style={mutedStyle}>
-                  发送「{requestCommand} 歌名」点播
-                </p>
-              ) : (
-                <div className="space-y-1">
-                  {upcoming.slice(0, 2).map((item, idx) => (
-                    <div
-                      key={item.id}
-                      data-skin-role="queue-item"
-                      className="flex items-center justify-between gap-1.5 text-[11px]"
-                    >
-                      <span className="truncate text-slate-100" style={primaryTextStyle}>
-                        <span className="font-mono tabular-nums text-slate-400 mr-1.5" style={mutedStyle}>
-                          {idx + 1}.
-                        </span>
-                        {item.title}
-                      </span>
-                      <span
-                        className="text-[10px] text-slate-400 shrink-0 max-w-[64px] truncate"
-                        style={mutedStyle}
-                      >
-                        {item.requesterName}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
+            )}
+          </div>
         </div>
+
+        {overlay.showUpcoming && (
+          <div
+            data-skin-role="queue"
+            className={
+              isHorizontal
+                ? 'w-[228px] shrink-0 pl-5 border-l border-white/10 flex flex-col overflow-hidden'
+                : 'flex-1 min-h-0 mt-4 pt-3.5 border-t border-white/10 flex flex-col overflow-hidden'
+            }
+            style={dividerStyle}
+          >
+            <div
+              className="flex items-center justify-between text-[11px] text-slate-400 mb-2 shrink-0"
+              style={mutedStyle}
+            >
+              <span>待播队列</span>
+              <span className="font-mono tabular-nums">共 {queue.length} 首</span>
+            </div>
+            {upcoming.length === 0 ? (
+              <p className="text-xs text-slate-400 leading-relaxed my-auto" style={mutedStyle}>
+                队列空闲中 · 发送「{requestCommand} 歌名」点播
+              </p>
+            ) : (
+              <div className="space-y-2 flex-1 min-h-0 overflow-hidden">
+                {upcoming.map((item, idx) => (
+                  <div
+                    key={item.id}
+                    data-skin-role="queue-item"
+                    className="flex items-center justify-between gap-2 text-xs"
+                  >
+                    <span className="truncate text-slate-100" style={primaryTextStyle}>
+                      <span className="font-mono tabular-nums text-slate-400 mr-1.5" style={mutedStyle}>
+                        {idx + 1}.
+                      </span>
+                      {item.title}
+                    </span>
+                    <span
+                      className="text-[11px] text-slate-400 shrink-0 max-w-[78px] truncate"
+                      style={mutedStyle}
+                    >
+                      {item.requesterName}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     );
   }
@@ -228,15 +258,25 @@ export function ObsOverlayRenderer({
       <div
         data-skin-mod={activeMod?.id}
         data-overlay-layout={layoutMode}
-        className={`w-full ${isHorizontal ? 'max-w-[568px]' : 'max-w-[440px]'} rounded-2xl bg-slate-950/85 backdrop-blur-md border border-white/12 text-white p-4 shadow-xl`}
+        className={`shrink-0 box-border overflow-hidden rounded-2xl bg-slate-950/86 backdrop-blur-md border border-white/12 text-white p-5 ${
+          isHorizontal ? 'flex items-stretch gap-5' : 'flex flex-col'
+        }`}
         style={containerStyle}
       >
-        <div className={isHorizontal && overlay.showUpcoming ? 'flex items-stretch gap-4' : ''}>
-          <div className={isHorizontal ? 'flex-1 min-w-0 flex items-center gap-3.5' : 'flex items-center gap-4'}>
+        <div
+          className={
+            isHorizontal
+              ? 'flex-1 min-w-0 flex flex-col justify-between gap-3'
+              : `flex flex-col gap-3.5 ${overlay.showUpcoming ? '' : 'my-auto'}`
+          }
+        >
+          <div className="flex items-center gap-4 min-w-0">
             <div className="relative shrink-0">
               <div
                 data-skin-role="cover"
-                className="w-16 h-16 rounded-full bg-slate-900 p-1.5 border border-white/15 flex items-center justify-center"
+                className={`${
+                  isHorizontal || !overlay.showUpcoming ? 'w-20 h-20' : 'w-16 h-16'
+                } rounded-full bg-slate-900 p-1.5 border border-white/15 flex items-center justify-center`}
               >
                 <CoverArt
                   src={track?.coverUrl}
@@ -252,7 +292,7 @@ export function ObsOverlayRenderer({
             <div className="flex-1 min-w-0">
               <div
                 data-skin-role="meta"
-                className="text-xs text-slate-300/80 flex items-center gap-1.5"
+                className="text-[11px] text-slate-300/80 flex items-center gap-1.5"
                 style={mutedStyle}
               >
                 <span className="truncate">{track ? formatSourceLabel(track.source) : '待播电台'}</span>
@@ -272,56 +312,59 @@ export function ObsOverlayRenderer({
               </h3>
               <p
                 data-skin-role="artist"
-                className="text-xs text-slate-300 truncate"
+                className="text-xs text-slate-300 truncate mt-0.5"
                 style={secondaryStyle}
               >
                 {track ? track.artist : SUPPORTED_SOURCES_HINT}
               </p>
-              <div className="flex items-center gap-2 mt-2">
-                <div
-                  data-skin-role="progress-track"
-                  className="flex-1 h-1 bg-white/15 rounded-full overflow-hidden"
-                  style={trackBgStyle}
-                >
-                  <div
-                    data-skin-role="progress-fill"
-                    className="h-full rounded-full transition-[width] duration-500"
-                    style={{ width: `${pct}%`, backgroundColor: accent }}
-                  />
-                </div>
-                <span
-                  className="text-[11px] font-mono tabular-nums text-slate-300 shrink-0"
-                  style={mutedStyle}
-                >
-                  {formatDuration(displayPos)}
-                </span>
-              </div>
             </div>
           </div>
 
-          {overlay.showUpcoming && (isHorizontal || upcoming.length > 0) && (
+          <div className="flex items-center gap-2.5">
             <div
-              data-skin-role="queue"
-              className={
-                isHorizontal
-                  ? 'w-[220px] shrink-0 pl-4 border-l border-white/10 flex flex-col justify-center space-y-1.5'
-                  : 'mt-3.5 pt-3 border-t border-white/10 space-y-1.5'
-              }
-              style={dividerStyle}
+              data-skin-role="progress-track"
+              className="flex-1 h-1.5 bg-white/15 rounded-full overflow-hidden"
+              style={trackBgStyle}
             >
               <div
-                className="flex items-center justify-between text-[11px] text-slate-400"
-                style={mutedStyle}
-              >
-                <span>即将播放</span>
-                <span className="font-mono tabular-nums">共 {queue.length} 首</span>
-              </div>
-              {upcoming.length === 0 ? (
-                <p className="text-xs text-slate-400 leading-relaxed" style={mutedStyle}>
-                  队列空闲中 · 发送「{requestCommand} 歌名」点播
-                </p>
-              ) : (
-                upcoming.map((item, idx) => (
+                data-skin-role="progress-fill"
+                className="h-full rounded-full transition-[width] duration-500"
+                style={{ width: `${pct}%`, backgroundColor: accent }}
+              />
+            </div>
+            <span
+              className="text-[11px] font-mono tabular-nums text-slate-300 shrink-0"
+              style={mutedStyle}
+            >
+              {formatDuration(displayPos)} / {formatDuration(totalDur)}
+            </span>
+          </div>
+        </div>
+
+        {overlay.showUpcoming && (
+          <div
+            data-skin-role="queue"
+            className={
+              isHorizontal
+                ? 'w-[228px] shrink-0 pl-5 border-l border-white/10 flex flex-col overflow-hidden'
+                : 'flex-1 min-h-0 mt-4 pt-3.5 border-t border-white/10 flex flex-col overflow-hidden'
+            }
+            style={dividerStyle}
+          >
+            <div
+              className="flex items-center justify-between text-[11px] text-slate-400 mb-2 shrink-0"
+              style={mutedStyle}
+            >
+              <span>即将播放</span>
+              <span className="font-mono tabular-nums">共 {queue.length} 首</span>
+            </div>
+            {upcoming.length === 0 ? (
+              <p className="text-xs text-slate-400 leading-relaxed my-auto" style={mutedStyle}>
+                队列空闲中 · 发送「{requestCommand} 歌名」点播
+              </p>
+            ) : (
+              <div className="space-y-2 flex-1 min-h-0 overflow-hidden">
+                {upcoming.map((item, idx) => (
                   <div
                     key={item.id}
                     data-skin-role="queue-item"
@@ -340,11 +383,11 @@ export function ObsOverlayRenderer({
                       {item.requesterName}
                     </span>
                   </div>
-                ))
-              )}
-            </div>
-          )}
-        </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     );
   }
@@ -362,14 +405,20 @@ export function ObsOverlayRenderer({
       <div
         data-skin-mod={activeMod?.id}
         data-overlay-layout={layoutMode}
-        className={`w-full ${isHorizontal ? 'max-w-[568px] flex items-stretch' : 'max-w-[460px]'} rounded-xl overflow-hidden bg-slate-950/88 backdrop-blur-md border border-white/12 text-white shadow-xl`}
+        className={`shrink-0 box-border overflow-hidden rounded-xl bg-slate-950/88 backdrop-blur-md border border-white/12 text-white ${
+          isHorizontal ? 'flex items-stretch' : 'flex flex-col'
+        }`}
         style={containerStyle}
       >
         <div
           className={
             isHorizontal
-              ? 'w-[320px] shrink-0 aspect-video bg-slate-900 relative overflow-hidden'
-              : 'aspect-video w-full bg-slate-900 relative overflow-hidden'
+              ? overlay.showUpcoming
+                ? 'w-[360px] h-full shrink-0 bg-slate-900 relative overflow-hidden'
+                : 'w-full h-full bg-slate-900 relative overflow-hidden'
+              : overlay.showUpcoming
+                ? 'h-[196px] w-full shrink-0 bg-slate-900 relative overflow-hidden'
+                : 'flex-1 w-full bg-slate-900 relative overflow-hidden'
           }
         >
           {canShowVideo ? (
@@ -424,31 +473,29 @@ export function ObsOverlayRenderer({
             </div>
           </div>
         </div>
-        {overlay.showUpcoming && (isHorizontal || upcoming.length > 0) && (
+        {overlay.showUpcoming && (
           <div
             data-skin-role="queue"
             className={
               isHorizontal
-                ? 'flex-1 min-w-0 px-3.5 py-3 border-l border-white/10 flex flex-col justify-between'
-                : 'px-3.5 py-2.5 space-y-1 border-t border-white/10'
+                ? 'flex-1 min-w-0 px-4 py-3.5 border-l border-white/10 flex flex-col overflow-hidden'
+                : 'flex-1 min-h-0 px-4 py-3 border-t border-white/10 flex flex-col overflow-hidden'
             }
             style={dividerStyle}
           >
-            {isHorizontal && (
-              <div
-                className="flex items-center justify-between text-[11px] text-slate-400 mb-2"
-                style={mutedStyle}
-              >
-                <span>待播队列</span>
-                <span className="font-mono tabular-nums">共 {queue.length} 首</span>
-              </div>
-            )}
+            <div
+              className="flex items-center justify-between text-[11px] text-slate-400 mb-2 shrink-0"
+              style={mutedStyle}
+            >
+              <span>待播队列</span>
+              <span className="font-mono tabular-nums">共 {queue.length} 首</span>
+            </div>
             {upcoming.length === 0 ? (
-              <p className="text-xs text-slate-400 leading-relaxed" style={mutedStyle}>
+              <p className="text-xs text-slate-400 leading-relaxed my-auto" style={mutedStyle}>
                 队列空闲中 · 发送「{requestCommand} 歌名 / BV号」点播
               </p>
             ) : (
-              <div className="space-y-1.5 flex-1">
+              <div className="space-y-1.5 flex-1 min-h-0 overflow-hidden">
                 {upcoming.map((item, idx) => (
                   <div
                     key={item.id}
@@ -477,130 +524,128 @@ export function ObsOverlayRenderer({
     );
   }
 
-  // Default: 'glass' (clean HUD + custom mod token support; supports 480x320 vertical & 600x240 horizontal)
+  // Default: 'glass' (exact 480x320 vertical & exact 600x240 horizontal)
   if (isHorizontal) {
     return (
       <div
         data-skin-mod={activeMod?.id}
         data-overlay-layout="horizontal"
-        className="w-full max-w-[568px] rounded-xl bg-slate-950/84 backdrop-blur-md border border-white/14 text-white p-4 shadow-xl"
+        className="shrink-0 box-border overflow-hidden rounded-xl bg-slate-950/84 backdrop-blur-md border border-white/14 text-white p-5 flex items-stretch gap-5"
         style={containerStyle}
       >
-        <div className="flex items-stretch gap-4">
-          {/* Left: Current Track + Progress Bar */}
-          <div className="flex-1 min-w-0 flex flex-col justify-between gap-3">
-            <div className="flex items-center gap-3.5">
-              {overlay.showCover && (
-                <div data-skin-role="cover" className="rounded-lg shrink-0 overflow-hidden">
-                  <CoverArt
-                    src={track?.coverUrl}
-                    alt={track?.title || '正在播放'}
-                    source={track?.source}
-                    className="w-14 h-14"
-                    roundedClass="rounded-lg"
-                  />
-                </div>
-              )}
-              <div className="flex-1 min-w-0">
-                <div
-                  data-skin-role="meta"
-                  className="flex items-center justify-between gap-2 text-[11px] text-slate-300/85"
-                  style={mutedStyle}
-                >
-                  <span className="truncate">
-                    {track ? formatSourceLabel(track.source) : '待播中'}
-                    {overlay.showRequester && track ? ` · 点歌 ${track.requesterName}` : ''}
-                  </span>
-                </div>
-                <h3
-                  data-skin-role="title"
-                  className="text-base font-semibold truncate mt-0.5"
-                  style={primaryTextStyle}
-                >
-                  {track ? track.title : `发送「${requestCommand} 歌名」加入点歌单`}
-                </h3>
-                <p
-                  data-skin-role="artist"
-                  className="text-xs text-slate-300 truncate mt-0.5"
-                  style={secondaryStyle}
-                >
-                  {track ? track.artist : SUPPORTED_SOURCES_HINT}
-                </p>
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <div
-                data-skin-role="progress-track"
-                className="w-full h-1.5 bg-white/12 rounded-full overflow-hidden"
-                style={trackBgStyle}
-              >
-                <div
-                  data-skin-role="progress-fill"
-                  className="h-full rounded-full transition-[width] duration-500"
-                  style={{ width: `${pct}%`, backgroundColor: accent }}
+        {/* Left: Current Track + Progress Bar */}
+        <div className="flex-1 min-w-0 flex flex-col justify-between gap-3">
+          <div className="flex items-center gap-3.5 min-w-0">
+            {overlay.showCover && (
+              <div data-skin-role="cover" className="rounded-lg shrink-0 overflow-hidden">
+                <CoverArt
+                  src={track?.coverUrl}
+                  alt={track?.title || '正在播放'}
+                  source={track?.source}
+                  className="w-20 h-20"
+                  roundedClass="rounded-lg"
                 />
               </div>
+            )}
+            <div className="flex-1 min-w-0">
               <div
-                className="flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-300/85"
+                data-skin-role="meta"
+                className="flex items-center justify-between gap-2 text-[11px] text-slate-300/85"
                 style={mutedStyle}
               >
-                <span>{formatDuration(displayPos)}</span>
-                <span>{formatDuration(totalDur)}</span>
+                <span className="truncate">
+                  {track ? formatSourceLabel(track.source) : '待播中'}
+                  {overlay.showRequester && track ? ` · 点歌 ${track.requesterName}` : ''}
+                </span>
               </div>
+              <h3
+                data-skin-role="title"
+                className="text-base font-semibold truncate mt-1"
+                style={primaryTextStyle}
+              >
+                {track ? track.title : `发送「${requestCommand} 歌名」加入点歌单`}
+              </h3>
+              <p
+                data-skin-role="artist"
+                className="text-xs text-slate-300 truncate mt-1"
+                style={secondaryStyle}
+              >
+                {track ? track.artist : SUPPORTED_SOURCES_HINT}
+              </p>
             </div>
           </div>
 
-          {/* Right: Upcoming Queue beside the progress bar */}
-          {overlay.showUpcoming && (
+          <div className="space-y-1.5">
             <div
-              data-skin-role="queue"
-              className="w-[228px] shrink-0 pl-4 border-l border-white/10 flex flex-col justify-between"
-              style={dividerStyle}
+              data-skin-role="progress-track"
+              className="w-full h-1.5 bg-white/12 rounded-full overflow-hidden"
+              style={trackBgStyle}
             >
               <div
-                className="flex items-center justify-between text-[11px] text-slate-400 mb-2"
-                style={mutedStyle}
-              >
-                <span>待播队列</span>
-                <span className="font-mono tabular-nums">共 {queue.length} 首</span>
-              </div>
-              {upcoming.length === 0 ? (
-                <p className="text-xs text-slate-400 leading-relaxed my-auto" style={mutedStyle}>
-                  队列空闲中 · 发送「{requestCommand} 歌名 / BV号」点播
-                </p>
-              ) : (
-                <div className="space-y-1.5 flex-1">
-                  {upcoming.map((item, idx) => (
-                    <div
-                      key={item.id}
-                      data-skin-role="queue-item"
-                      className="flex items-center justify-between gap-2 text-xs"
-                    >
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span
-                          className="font-mono tabular-nums text-[11px] text-slate-400 w-4 shrink-0"
-                          style={mutedStyle}
-                        >
-                          {idx + 1}.
-                        </span>
-                        <span className="truncate text-slate-100" style={primaryTextStyle}>
-                          {item.title}
-                        </span>
-                      </div>
+                data-skin-role="progress-fill"
+                className="h-full rounded-full transition-[width] duration-500"
+                style={{ width: `${pct}%`, backgroundColor: accent }}
+              />
+            </div>
+            <div
+              className="flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-300/85"
+              style={mutedStyle}
+            >
+              <span>{formatDuration(displayPos)}</span>
+              <span>{formatDuration(totalDur)}</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Right: Upcoming Queue beside the progress bar */}
+        {overlay.showUpcoming && (
+          <div
+            data-skin-role="queue"
+            className="w-[236px] shrink-0 pl-5 border-l border-white/10 flex flex-col overflow-hidden"
+            style={dividerStyle}
+          >
+            <div
+              className="flex items-center justify-between text-[11px] text-slate-400 mb-2 shrink-0"
+              style={mutedStyle}
+            >
+              <span>待播队列</span>
+              <span className="font-mono tabular-nums">共 {queue.length} 首</span>
+            </div>
+            {upcoming.length === 0 ? (
+              <p className="text-xs text-slate-400 leading-relaxed my-auto" style={mutedStyle}>
+                队列空闲中 · 发送「{requestCommand} 歌名 / BV号」点播
+              </p>
+            ) : (
+              <div className="space-y-2 flex-1 min-h-0 overflow-hidden">
+                {upcoming.map((item, idx) => (
+                  <div
+                    key={item.id}
+                    data-skin-role="queue-item"
+                    className="flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="flex items-center gap-1.5 min-w-0">
                       <span
-                        className="text-[11px] text-slate-400 shrink-0 max-w-[74px] truncate"
+                        className="font-mono tabular-nums text-[11px] text-slate-400 w-4 shrink-0"
                         style={mutedStyle}
                       >
-                        {item.requesterName}
+                        {idx + 1}.
+                      </span>
+                      <span className="truncate text-slate-100" style={primaryTextStyle}>
+                        {item.title}
                       </span>
                     </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
+                    <span
+                      className="text-[11px] text-slate-400 shrink-0 max-w-[74px] truncate"
+                      style={mutedStyle}
+                    >
+                      {item.requesterName}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     );
   }
@@ -609,83 +654,85 @@ export function ObsOverlayRenderer({
     <div
       data-skin-mod={activeMod?.id}
       data-overlay-layout="vertical"
-      className="w-full max-w-[448px] rounded-xl bg-slate-950/84 backdrop-blur-md border border-white/14 text-white p-4 shadow-xl"
+      className="shrink-0 box-border overflow-hidden rounded-xl bg-slate-950/84 backdrop-blur-md border border-white/14 text-white p-5 flex flex-col"
       style={containerStyle}
     >
-      <div className="flex items-center gap-3.5">
-        {overlay.showCover && (
-          <div data-skin-role="cover" className="rounded-lg shrink-0 overflow-hidden">
-            <CoverArt
-              src={track?.coverUrl}
-              alt={track?.title || '正在播放'}
-              source={track?.source}
-              className="w-14 h-14"
-              roundedClass="rounded-lg"
-            />
+      <div className={overlay.showUpcoming ? '' : 'my-auto'}>
+        <div className="flex items-center gap-4 min-w-0">
+          {overlay.showCover && (
+            <div data-skin-role="cover" className="rounded-lg shrink-0 overflow-hidden">
+              <CoverArt
+                src={track?.coverUrl}
+                alt={track?.title || '正在播放'}
+                source={track?.source}
+                className={overlay.showUpcoming ? 'w-16 h-16' : 'w-20 h-20'}
+                roundedClass="rounded-lg"
+              />
+            </div>
+          )}
+          <div className="flex-1 min-w-0">
+            <div
+              data-skin-role="meta"
+              className="flex items-center justify-between gap-2 text-[11px] text-slate-300/85"
+              style={mutedStyle}
+            >
+              <span className="truncate">
+                {track ? formatSourceLabel(track.source) : '待播中'}
+                {overlay.showRequester && track ? ` · 点歌 ${track.requesterName}` : ''}
+              </span>
+              <span className="font-mono tabular-nums shrink-0">
+                {formatDuration(displayPos)} / {formatDuration(totalDur)}
+              </span>
+            </div>
+            <h3
+              data-skin-role="title"
+              className="text-base font-semibold truncate mt-1"
+              style={primaryTextStyle}
+            >
+              {track ? track.title : `发送「${requestCommand} 歌名」加入点歌单`}
+            </h3>
+            <p
+              data-skin-role="artist"
+              className="text-xs text-slate-300 truncate mt-0.5"
+              style={secondaryStyle}
+            >
+              {track ? track.artist : SUPPORTED_SOURCES_HINT}
+            </p>
           </div>
-        )}
-        <div className="flex-1 min-w-0">
-          <div
-            data-skin-role="meta"
-            className="flex items-center justify-between gap-2 text-[11px] text-slate-300/85"
-            style={mutedStyle}
-          >
-            <span className="truncate">
-              {track ? formatSourceLabel(track.source) : '待播中'}
-              {overlay.showRequester && track ? ` · 点歌 ${track.requesterName}` : ''}
-            </span>
-            <span className="font-mono tabular-nums shrink-0">
-              {formatDuration(displayPos)} / {formatDuration(totalDur)}
-            </span>
-          </div>
-          <h3
-            data-skin-role="title"
-            className="text-base font-semibold truncate mt-0.5"
-            style={primaryTextStyle}
-          >
-            {track ? track.title : `发送「${requestCommand} 歌名」加入点歌单`}
-          </h3>
-          <p
-            data-skin-role="artist"
-            className="text-xs text-slate-300 truncate"
-            style={secondaryStyle}
-          >
-            {track ? track.artist : SUPPORTED_SOURCES_HINT}
-          </p>
         </div>
-      </div>
 
-      <div
-        data-skin-role="progress-track"
-        className="w-full h-1.5 bg-white/12 rounded-full overflow-hidden mt-3"
-        style={trackBgStyle}
-      >
         <div
-          data-skin-role="progress-fill"
-          className="h-full rounded-full transition-[width] duration-500"
-          style={{ width: `${pct}%`, backgroundColor: accent }}
-        />
+          data-skin-role="progress-track"
+          className="w-full h-1.5 bg-white/12 rounded-full overflow-hidden mt-4"
+          style={trackBgStyle}
+        >
+          <div
+            data-skin-role="progress-fill"
+            className="h-full rounded-full transition-[width] duration-500"
+            style={{ width: `${pct}%`, backgroundColor: accent }}
+          />
+        </div>
       </div>
 
       {overlay.showUpcoming && (
         <div
           data-skin-role="queue"
-          className="mt-3.5 pt-3 border-t border-white/10"
+          className="flex-1 min-h-0 mt-4 pt-3.5 border-t border-white/10 flex flex-col overflow-hidden"
           style={dividerStyle}
         >
           <div
-            className="flex items-center justify-between text-[11px] text-slate-400 mb-2"
+            className="flex items-center justify-between text-[11px] text-slate-400 mb-2 shrink-0"
             style={mutedStyle}
           >
             <span>待播队列</span>
             <span className="font-mono tabular-nums">共 {queue.length} 首</span>
           </div>
           {upcoming.length === 0 ? (
-            <p className="text-xs text-slate-400" style={mutedStyle}>
+            <p className="text-xs text-slate-400 my-auto" style={mutedStyle}>
               队列空闲中 · 发送「{requestCommand} 歌名 / BV号」点播
             </p>
           ) : (
-            <div className="space-y-1.5">
+            <div className="space-y-2 flex-1 min-h-0 overflow-hidden">
               {upcoming.map((item, idx) => (
                 <div
                   key={item.id}
@@ -719,6 +766,59 @@ export function ObsOverlayRenderer({
   );
 }
 
+interface ObsOverlayPreviewStageProps {
+  roomState: RoomState;
+  skinMods?: OverlaySkinMod[];
+}
+
+export function ObsOverlayPreviewStage({ roomState, skinMods = [] }: ObsOverlayPreviewStageProps) {
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const [scale, setScale] = useState(1);
+  const layoutMode: OverlayLayoutMode =
+    roomState.overlay.layoutMode === 'horizontal' ? 'horizontal' : 'vertical';
+  const dims = OVERLAY_DIMENSIONS[layoutMode];
+
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const recalc = () => {
+      const available = Math.max(240, el.clientWidth - 24);
+      setScale(Math.min(1, available / dims.width));
+    };
+    recalc();
+    const ro = new ResizeObserver(recalc);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [dims.width]);
+
+  const scaledW = Math.round(dims.width * scale);
+  const scaledH = Math.round(dims.height * scale);
+
+  return (
+    <div ref={stageRef} className="w-full flex flex-col items-center justify-center gap-2.5">
+      <div
+        className="relative rounded-xl outline-1 outline-dashed outline-slate-400/60 dark:outline-slate-600/70"
+        style={{ width: `${scaledW}px`, height: `${scaledH}px` }}
+      >
+        <div
+          style={{
+            width: `${dims.width}px`,
+            height: `${dims.height}px`,
+            transform: scale < 1 ? `scale(${scale})` : undefined,
+            transformOrigin: 'top left',
+          }}
+        >
+          <ObsOverlayRenderer roomState={roomState} skinMods={skinMods} previewMode />
+        </div>
+      </div>
+      <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+        实际组件画布：{dims.width} × {dims.height} px
+        {scale < 1 ? `（预览自适应缩放 ${Math.round(scale * 100)}%）` : '（1:1 真实像素）'}
+      </div>
+    </div>
+  );
+}
+
 interface ObsOverlayViewProps {
   roomCode: string;
   skinParam?: OverlaySkin;
@@ -740,19 +840,25 @@ export function ObsOverlayView({ roomCode, skinParam, layoutParam }: ObsOverlayV
     return null;
   }
 
+  const effectiveLayoutMode: OverlayLayoutMode =
+    layoutParam || (roomState.overlay.layoutMode === 'horizontal' ? 'horizontal' : 'vertical');
+  const dims = OVERLAY_DIMENSIONS[effectiveLayoutMode];
   const effectiveOverlay: OverlayConfig = {
     ...roomState.overlay,
     ...(skinParam ? { skin: skinParam } : {}),
-    ...(layoutParam ? { layoutMode: layoutParam } : {}),
+    layoutMode: effectiveLayoutMode,
   };
 
   return (
-    <div className="min-h-screen w-full p-4 bg-transparent flex items-start justify-start">
+    <div
+      className="bg-transparent overflow-hidden"
+      style={{ width: `${dims.width}px`, height: `${dims.height}px` }}
+    >
       <ObsOverlayRenderer
         roomState={{ ...roomState, overlay: effectiveOverlay }}
         skinMods={mods}
         skinOverride={skinParam}
-        layoutOverride={layoutParam}
+        layoutOverride={effectiveLayoutMode}
       />
     </div>
   );
