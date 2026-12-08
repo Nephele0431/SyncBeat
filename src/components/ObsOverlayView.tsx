@@ -10,33 +10,51 @@ import type {
   RoomState,
 } from '../types';
 import { formatDuration, formatSourceLabel, isSafeMediaHref } from '../utils/format';
+import {
+  GLOBAL_OVERLAY_DEFAULTS,
+  type ResolvedOverlayLayout,
+  clampInt,
+  resolveOverlayLayout,
+} from '../utils/overlayLayout';
 import { CoverArt } from './CoverArt';
 
-export const OVERLAY_DIMENSIONS: Record<OverlayLayoutMode, { width: number; height: number }> = {
-  vertical: { width: 480, height: 320 },
-  horizontal: { width: 600, height: 240 },
-};
+export const OVERLAY_DIMENSIONS = GLOBAL_OVERLAY_DEFAULTS;
 
 interface ObsOverlayRendererProps {
   roomState: RoomState;
   skinMods?: OverlaySkinMod[];
   skinOverride?: OverlaySkin;
   layoutOverride?: OverlayLayoutMode;
+  widthOverride?: number;
+  heightOverride?: number;
   previewMode?: boolean;
 }
 
 const BUILTIN_SKINS = new Set<BuiltinOverlaySkin>(['glass', 'minimal', 'vinyl', 'video']);
 const SUPPORTED_SOURCES_HINT = '支持网易云 · QQ音乐 · 酷狗 · B站 · Folia';
 
+type OverlayContainerStyle = CSSProperties & {
+  '--overlay-width'?: string;
+  '--overlay-height'?: string;
+  '--overlay-padding'?: string;
+  '--overlay-queue-ratio'?: string;
+};
+
 function buildModContainerStyle(
   mod: OverlaySkinMod | undefined,
   fontScale: number,
-  dims: { width: number; height: number },
-): CSSProperties {
-  const base: CSSProperties = {
-    width: `${dims.width}px`,
-    height: `${dims.height}px`,
+  resolved: ResolvedOverlayLayout,
+  includePadding: boolean,
+): OverlayContainerStyle {
+  const base: OverlayContainerStyle = {
+    width: `${resolved.width}px`,
+    height: `${resolved.height}px`,
     fontSize: `${Math.round((fontScale || 1) * 100)}%`,
+    ...(includePadding ? { padding: `${resolved.paddingPx}px` } : {}),
+    '--overlay-width': `${resolved.width}px`,
+    '--overlay-height': `${resolved.height}px`,
+    '--overlay-padding': `${resolved.paddingPx}px`,
+    '--overlay-queue-ratio': String(resolved.queueRatio),
   };
   if (!mod) return base;
 
@@ -58,17 +76,24 @@ export function ObsOverlayRenderer({
   skinMods = [],
   skinOverride,
   layoutOverride,
+  widthOverride,
+  heightOverride,
   previewMode = false,
 }: ObsOverlayRendererProps) {
   const { playback, queue, overlay, rules } = roomState;
   const track = playback.currentTrack;
   const requestCommand = (rules?.commandPrefix || '点歌').trim() || '点歌';
   const rawSkin: OverlaySkin = skinOverride || overlay.skin || 'glass';
-  const layoutMode: OverlayLayoutMode =
-    layoutOverride || (overlay.layoutMode === 'horizontal' ? 'horizontal' : 'vertical');
-  const isHorizontal = layoutMode === 'horizontal';
-  const dims = OVERLAY_DIMENSIONS[layoutMode];
   const activeMod = skinMods.find((m) => m.id === rawSkin);
+  const resolvedLayout = resolveOverlayLayout(overlay, activeMod, {
+    layoutMode: layoutOverride,
+    width: widthOverride,
+    height: heightOverride,
+  });
+  const layoutMode = resolvedLayout.mode;
+  const isHorizontal = layoutMode === 'horizontal';
+  const isCompactHeight = isHorizontal ? resolvedLayout.height < 200 : resolvedLayout.height < 260;
+
   const layout: BuiltinOverlaySkin = activeMod
     ? activeMod.baseLayout
     : BUILTIN_SKINS.has(rawSkin as BuiltinOverlaySkin)
@@ -99,7 +124,29 @@ export function ObsOverlayRenderer({
   const upcoming = queue.slice(0, maxUpcoming);
   const accent = overlay.accentColor || activeMod?.tokens.accentColor || '#e11d48';
 
-  const containerStyle = buildModContainerStyle(activeMod, overlay.fontScale || 1, dims);
+  // Adaptive sub-panel dimensions derived from custom width/height & Mod queueRatio
+  const horizontalQueueWidth = clampInt(
+    resolvedLayout.width * resolvedLayout.queueRatio,
+    156,
+    Math.min(380, Math.round(resolvedLayout.width * 0.52)),
+  );
+  const videoVerticalHeight = clampInt(
+    resolvedLayout.height * (1 - resolvedLayout.queueRatio),
+    116,
+    Math.max(130, resolvedLayout.height - 96),
+  );
+  const videoHorizontalWidth = clampInt(
+    resolvedLayout.width * (1 - resolvedLayout.queueRatio),
+    220,
+    Math.max(240, resolvedLayout.width - 168),
+  );
+
+  const containerStyle = buildModContainerStyle(
+    activeMod,
+    overlay.fontScale || 1,
+    resolvedLayout,
+    layout !== 'video',
+  );
   const secondaryStyle: CSSProperties | undefined = activeMod?.tokens.textSecondary
     ? { color: activeMod.tokens.textSecondary }
     : undefined;
@@ -116,21 +163,34 @@ export function ObsOverlayRenderer({
     ? { color: activeMod.tokens.textPrimary }
     : undefined;
 
+  const horizontalQueueStyle: CSSProperties = {
+    ...(dividerStyle || {}),
+    width: `${horizontalQueueWidth}px`,
+  };
+
   if (layout === 'minimal') {
+    const coverSizeClass = !overlay.showUpcoming
+      ? isCompactHeight
+        ? 'w-14 h-14'
+        : 'w-20 h-20'
+      : isCompactHeight
+        ? 'w-11 h-11'
+        : 'w-14 h-14';
+
     return (
       <div
         data-skin-mod={activeMod?.id}
         data-overlay-layout={layoutMode}
-        className={`shrink-0 box-border overflow-hidden rounded-xl bg-slate-950/84 backdrop-blur-md border border-white/12 text-white p-5 ${
-          isHorizontal ? 'flex items-stretch gap-5' : 'flex flex-col'
+        className={`shrink-0 box-border overflow-hidden rounded-xl bg-slate-950/84 backdrop-blur-md border border-white/12 text-white ${
+          isHorizontal ? 'flex items-stretch gap-4' : 'flex flex-col'
         }`}
         style={containerStyle}
       >
         <div
           className={
             isHorizontal
-              ? 'flex-1 min-w-0 flex flex-col justify-between gap-3'
-              : `flex flex-col gap-3.5 ${overlay.showUpcoming ? '' : 'my-auto'}`
+              ? 'flex-1 min-w-0 flex flex-col justify-between gap-2.5'
+              : `flex flex-col gap-3 ${overlay.showUpcoming ? '' : 'my-auto'}`
           }
         >
           <div className="flex items-center gap-3.5 min-w-0">
@@ -140,7 +200,7 @@ export function ObsOverlayRenderer({
                   src={track?.coverUrl}
                   alt={track?.title || '待播'}
                   source={track?.source}
-                  className={overlay.showUpcoming ? 'w-14 h-14' : 'w-20 h-20'}
+                  className={coverSizeClass}
                   roundedClass="rounded-md"
                 />
               </div>
@@ -207,13 +267,13 @@ export function ObsOverlayRenderer({
             data-skin-role="queue"
             className={
               isHorizontal
-                ? 'w-[228px] shrink-0 pl-5 border-l border-white/10 flex flex-col overflow-hidden'
-                : 'flex-1 min-h-0 mt-4 pt-3.5 border-t border-white/10 flex flex-col overflow-hidden'
+                ? 'shrink-0 pl-4 border-l border-white/10 flex flex-col overflow-hidden'
+                : 'flex-1 min-h-0 mt-3.5 pt-3 border-t border-white/10 flex flex-col overflow-hidden'
             }
-            style={dividerStyle}
+            style={isHorizontal ? horizontalQueueStyle : dividerStyle}
           >
             <div
-              className="flex items-center justify-between text-[11px] text-slate-400 mb-2 shrink-0"
+              className="flex items-center justify-between text-[11px] text-slate-400 mb-1.5 shrink-0"
               style={mutedStyle}
             >
               <span>待播队列</span>
@@ -224,7 +284,7 @@ export function ObsOverlayRenderer({
                 队列空闲中 · 发送「{requestCommand} 歌名」点播
               </p>
             ) : (
-              <div className="space-y-2 flex-1 min-h-0 overflow-hidden">
+              <div className="space-y-1.5 flex-1 min-h-0 overflow-hidden">
                 {upcoming.map((item, idx) => (
                   <div
                     key={item.id}
@@ -254,29 +314,33 @@ export function ObsOverlayRenderer({
   }
 
   if (layout === 'vinyl') {
+    const discSizeClass = isCompactHeight
+      ? 'w-14 h-14'
+      : isHorizontal || !overlay.showUpcoming
+        ? 'w-20 h-20'
+        : 'w-16 h-16';
+
     return (
       <div
         data-skin-mod={activeMod?.id}
         data-overlay-layout={layoutMode}
-        className={`shrink-0 box-border overflow-hidden rounded-2xl bg-slate-950/86 backdrop-blur-md border border-white/12 text-white p-5 ${
-          isHorizontal ? 'flex items-stretch gap-5' : 'flex flex-col'
+        className={`shrink-0 box-border overflow-hidden rounded-2xl bg-slate-950/86 backdrop-blur-md border border-white/12 text-white ${
+          isHorizontal ? 'flex items-stretch gap-4' : 'flex flex-col'
         }`}
         style={containerStyle}
       >
         <div
           className={
             isHorizontal
-              ? 'flex-1 min-w-0 flex flex-col justify-between gap-3'
-              : `flex flex-col gap-3.5 ${overlay.showUpcoming ? '' : 'my-auto'}`
+              ? 'flex-1 min-w-0 flex flex-col justify-between gap-2.5'
+              : `flex flex-col gap-3 ${overlay.showUpcoming ? '' : 'my-auto'}`
           }
         >
-          <div className="flex items-center gap-4 min-w-0">
+          <div className="flex items-center gap-3.5 min-w-0">
             <div className="relative shrink-0">
               <div
                 data-skin-role="cover"
-                className={`${
-                  isHorizontal || !overlay.showUpcoming ? 'w-20 h-20' : 'w-16 h-16'
-                } rounded-full bg-slate-900 p-1.5 border border-white/15 flex items-center justify-center`}
+                className={`${discSizeClass} rounded-full bg-slate-900 p-1.5 border border-white/15 flex items-center justify-center`}
               >
                 <CoverArt
                   src={track?.coverUrl}
@@ -346,13 +410,13 @@ export function ObsOverlayRenderer({
             data-skin-role="queue"
             className={
               isHorizontal
-                ? 'w-[228px] shrink-0 pl-5 border-l border-white/10 flex flex-col overflow-hidden'
-                : 'flex-1 min-h-0 mt-4 pt-3.5 border-t border-white/10 flex flex-col overflow-hidden'
+                ? 'shrink-0 pl-4 border-l border-white/10 flex flex-col overflow-hidden'
+                : 'flex-1 min-h-0 mt-3.5 pt-3 border-t border-white/10 flex flex-col overflow-hidden'
             }
-            style={dividerStyle}
+            style={isHorizontal ? horizontalQueueStyle : dividerStyle}
           >
             <div
-              className="flex items-center justify-between text-[11px] text-slate-400 mb-2 shrink-0"
+              className="flex items-center justify-between text-[11px] text-slate-400 mb-1.5 shrink-0"
               style={mutedStyle}
             >
               <span>即将播放</span>
@@ -363,7 +427,7 @@ export function ObsOverlayRenderer({
                 队列空闲中 · 发送「{requestCommand} 歌名」点播
               </p>
             ) : (
-              <div className="space-y-2 flex-1 min-h-0 overflow-hidden">
+              <div className="space-y-1.5 flex-1 min-h-0 overflow-hidden">
                 {upcoming.map((item, idx) => (
                   <div
                     key={item.id}
@@ -401,6 +465,12 @@ export function ObsOverlayRenderer({
       playback.resolvedMediaKind === 'video' &&
       isSafeMediaHref(playback.resolvedStreamUrl);
 
+    const videoStageStyle: CSSProperties | undefined = overlay.showUpcoming
+      ? isHorizontal
+        ? { width: `${videoHorizontalWidth}px`, height: '100%' }
+        : { height: `${videoVerticalHeight}px`, width: '100%' }
+      : undefined;
+
     return (
       <div
         data-skin-mod={activeMod?.id}
@@ -412,14 +482,11 @@ export function ObsOverlayRenderer({
       >
         <div
           className={
-            isHorizontal
-              ? overlay.showUpcoming
-                ? 'w-[360px] h-full shrink-0 bg-slate-900 relative overflow-hidden'
-                : 'w-full h-full bg-slate-900 relative overflow-hidden'
-              : overlay.showUpcoming
-                ? 'h-[196px] w-full shrink-0 bg-slate-900 relative overflow-hidden'
-                : 'flex-1 w-full bg-slate-900 relative overflow-hidden'
+            overlay.showUpcoming
+              ? 'shrink-0 bg-slate-900 relative overflow-hidden'
+              : 'flex-1 w-full h-full bg-slate-900 relative overflow-hidden'
           }
+          style={videoStageStyle}
         >
           {canShowVideo ? (
             <video
@@ -484,7 +551,7 @@ export function ObsOverlayRenderer({
             style={dividerStyle}
           >
             <div
-              className="flex items-center justify-between text-[11px] text-slate-400 mb-2 shrink-0"
+              className="flex items-center justify-between text-[11px] text-slate-400 mb-1.5 shrink-0"
               style={mutedStyle}
             >
               <span>待播队列</span>
@@ -524,17 +591,17 @@ export function ObsOverlayRenderer({
     );
   }
 
-  // Default: 'glass' (exact 480x320 vertical & exact 600x240 horizontal)
+  // Default: 'glass' (supports custom width/height + Mod layout tokens)
   if (isHorizontal) {
     return (
       <div
         data-skin-mod={activeMod?.id}
         data-overlay-layout="horizontal"
-        className="shrink-0 box-border overflow-hidden rounded-xl bg-slate-950/84 backdrop-blur-md border border-white/14 text-white p-5 flex items-stretch gap-5"
+        className="shrink-0 box-border overflow-hidden rounded-xl bg-slate-950/84 backdrop-blur-md border border-white/14 text-white flex items-stretch gap-4"
         style={containerStyle}
       >
         {/* Left: Current Track + Progress Bar */}
-        <div className="flex-1 min-w-0 flex flex-col justify-between gap-3">
+        <div className="flex-1 min-w-0 flex flex-col justify-between gap-2.5">
           <div className="flex items-center gap-3.5 min-w-0">
             {overlay.showCover && (
               <div data-skin-role="cover" className="rounded-lg shrink-0 overflow-hidden">
@@ -542,7 +609,7 @@ export function ObsOverlayRenderer({
                   src={track?.coverUrl}
                   alt={track?.title || '正在播放'}
                   source={track?.source}
-                  className="w-20 h-20"
+                  className={isCompactHeight ? 'w-14 h-14' : 'w-20 h-20'}
                   roundedClass="rounded-lg"
                 />
               </div>
@@ -560,14 +627,14 @@ export function ObsOverlayRenderer({
               </div>
               <h3
                 data-skin-role="title"
-                className="text-base font-semibold truncate mt-1"
+                className="text-base font-semibold truncate mt-0.5"
                 style={primaryTextStyle}
               >
                 {track ? track.title : `发送「${requestCommand} 歌名」加入点歌单`}
               </h3>
               <p
                 data-skin-role="artist"
-                className="text-xs text-slate-300 truncate mt-1"
+                className="text-xs text-slate-300 truncate mt-0.5"
                 style={secondaryStyle}
               >
                 {track ? track.artist : SUPPORTED_SOURCES_HINT}
@@ -601,11 +668,11 @@ export function ObsOverlayRenderer({
         {overlay.showUpcoming && (
           <div
             data-skin-role="queue"
-            className="w-[236px] shrink-0 pl-5 border-l border-white/10 flex flex-col overflow-hidden"
-            style={dividerStyle}
+            className="shrink-0 pl-4 border-l border-white/10 flex flex-col overflow-hidden"
+            style={horizontalQueueStyle}
           >
             <div
-              className="flex items-center justify-between text-[11px] text-slate-400 mb-2 shrink-0"
+              className="flex items-center justify-between text-[11px] text-slate-400 mb-1.5 shrink-0"
               style={mutedStyle}
             >
               <span>待播队列</span>
@@ -616,7 +683,7 @@ export function ObsOverlayRenderer({
                 队列空闲中 · 发送「{requestCommand} 歌名 / BV号」点播
               </p>
             ) : (
-              <div className="space-y-2 flex-1 min-h-0 overflow-hidden">
+              <div className="space-y-1.5 flex-1 min-h-0 overflow-hidden">
                 {upcoming.map((item, idx) => (
                   <div
                     key={item.id}
@@ -654,18 +721,24 @@ export function ObsOverlayRenderer({
     <div
       data-skin-mod={activeMod?.id}
       data-overlay-layout="vertical"
-      className="shrink-0 box-border overflow-hidden rounded-xl bg-slate-950/84 backdrop-blur-md border border-white/14 text-white p-5 flex flex-col"
+      className="shrink-0 box-border overflow-hidden rounded-xl bg-slate-950/84 backdrop-blur-md border border-white/14 text-white flex flex-col"
       style={containerStyle}
     >
       <div className={overlay.showUpcoming ? '' : 'my-auto'}>
-        <div className="flex items-center gap-4 min-w-0">
+        <div className="flex items-center gap-3.5 min-w-0">
           {overlay.showCover && (
             <div data-skin-role="cover" className="rounded-lg shrink-0 overflow-hidden">
               <CoverArt
                 src={track?.coverUrl}
                 alt={track?.title || '正在播放'}
                 source={track?.source}
-                className={overlay.showUpcoming ? 'w-16 h-16' : 'w-20 h-20'}
+                className={
+                  !overlay.showUpcoming
+                    ? 'w-20 h-20'
+                    : isCompactHeight
+                      ? 'w-12 h-12'
+                      : 'w-16 h-16'
+                }
                 roundedClass="rounded-lg"
               />
             </div>
@@ -686,7 +759,7 @@ export function ObsOverlayRenderer({
             </div>
             <h3
               data-skin-role="title"
-              className="text-base font-semibold truncate mt-1"
+              className="text-base font-semibold truncate mt-0.5"
               style={primaryTextStyle}
             >
               {track ? track.title : `发送「${requestCommand} 歌名」加入点歌单`}
@@ -703,7 +776,9 @@ export function ObsOverlayRenderer({
 
         <div
           data-skin-role="progress-track"
-          className="w-full h-1.5 bg-white/12 rounded-full overflow-hidden mt-4"
+          className={`w-full h-1.5 bg-white/12 rounded-full overflow-hidden ${
+            isCompactHeight ? 'mt-2.5' : 'mt-3.5'
+          }`}
           style={trackBgStyle}
         >
           <div
@@ -717,11 +792,13 @@ export function ObsOverlayRenderer({
       {overlay.showUpcoming && (
         <div
           data-skin-role="queue"
-          className="flex-1 min-h-0 mt-4 pt-3.5 border-t border-white/10 flex flex-col overflow-hidden"
+          className={`flex-1 min-h-0 border-t border-white/10 flex flex-col overflow-hidden ${
+            isCompactHeight ? 'mt-2.5 pt-2.5' : 'mt-3.5 pt-3'
+          }`}
           style={dividerStyle}
         >
           <div
-            className="flex items-center justify-between text-[11px] text-slate-400 mb-2 shrink-0"
+            className="flex items-center justify-between text-[11px] text-slate-400 mb-1.5 shrink-0"
             style={mutedStyle}
           >
             <span>待播队列</span>
@@ -732,7 +809,7 @@ export function ObsOverlayRenderer({
               队列空闲中 · 发送「{requestCommand} 歌名 / BV号」点播
             </p>
           ) : (
-            <div className="space-y-2 flex-1 min-h-0 overflow-hidden">
+            <div className="space-y-1.5 flex-1 min-h-0 overflow-hidden">
               {upcoming.map((item, idx) => (
                 <div
                   key={item.id}
@@ -774,25 +851,26 @@ interface ObsOverlayPreviewStageProps {
 export function ObsOverlayPreviewStage({ roomState, skinMods = [] }: ObsOverlayPreviewStageProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [scale, setScale] = useState(1);
-  const layoutMode: OverlayLayoutMode =
-    roomState.overlay.layoutMode === 'horizontal' ? 'horizontal' : 'vertical';
-  const dims = OVERLAY_DIMENSIONS[layoutMode];
+  const activeMod = skinMods.find((m) => m.id === roomState.overlay.skin);
+  const resolved = resolveOverlayLayout(roomState.overlay, activeMod);
 
   useEffect(() => {
     const el = stageRef.current;
     if (!el) return;
     const recalc = () => {
-      const available = Math.max(240, el.clientWidth - 24);
-      setScale(Math.min(1, available / dims.width));
+      const availableW = Math.max(240, el.clientWidth - 24);
+      const scaleW = availableW / resolved.width;
+      const scaleH = resolved.height > 480 ? 480 / resolved.height : 1;
+      setScale(Math.min(1, scaleW, scaleH));
     };
     recalc();
     const ro = new ResizeObserver(recalc);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [dims.width]);
+  }, [resolved.width, resolved.height]);
 
-  const scaledW = Math.round(dims.width * scale);
-  const scaledH = Math.round(dims.height * scale);
+  const scaledW = Math.round(resolved.width * scale);
+  const scaledH = Math.round(resolved.height * scale);
 
   return (
     <div ref={stageRef} className="w-full flex flex-col items-center justify-center gap-2.5">
@@ -802,8 +880,8 @@ export function ObsOverlayPreviewStage({ roomState, skinMods = [] }: ObsOverlayP
       >
         <div
           style={{
-            width: `${dims.width}px`,
-            height: `${dims.height}px`,
+            width: `${resolved.width}px`,
+            height: `${resolved.height}px`,
             transform: scale < 1 ? `scale(${scale})` : undefined,
             transformOrigin: 'top left',
           }}
@@ -812,7 +890,8 @@ export function ObsOverlayPreviewStage({ roomState, skinMods = [] }: ObsOverlayP
         </div>
       </div>
       <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-        实际组件画布：{dims.width} × {dims.height} px
+        实际组件画布：{resolved.width} × {resolved.height} px
+        {resolved.isCustomSize ? ' · 自定义尺寸' : ' · 推荐预设'}
         {scale < 1 ? `（预览自适应缩放 ${Math.round(scale * 100)}%）` : '（1:1 真实像素）'}
       </div>
     </div>
@@ -823,9 +902,17 @@ interface ObsOverlayViewProps {
   roomCode: string;
   skinParam?: OverlaySkin;
   layoutParam?: OverlayLayoutMode;
+  widthParam?: number;
+  heightParam?: number;
 }
 
-export function ObsOverlayView({ roomCode, skinParam, layoutParam }: ObsOverlayViewProps) {
+export function ObsOverlayView({
+  roomCode,
+  skinParam,
+  layoutParam,
+  widthParam,
+  heightParam,
+}: ObsOverlayViewProps) {
   const { roomState } = useRoomSync(roomCode, 'overlay', 'OBS 浏览器源');
   const { mods } = useSkinMods();
 
@@ -840,25 +927,39 @@ export function ObsOverlayView({ roomCode, skinParam, layoutParam }: ObsOverlayV
     return null;
   }
 
-  const effectiveLayoutMode: OverlayLayoutMode =
-    layoutParam || (roomState.overlay.layoutMode === 'horizontal' ? 'horizontal' : 'vertical');
-  const dims = OVERLAY_DIMENSIONS[effectiveLayoutMode];
+  const targetSkin = skinParam || roomState.overlay.skin;
+  const activeMod = mods.find((m) => m.id === targetSkin);
+  const resolved = resolveOverlayLayout(roomState.overlay, activeMod, {
+    layoutMode: layoutParam,
+    width: widthParam,
+    height: heightParam,
+  });
+
   const effectiveOverlay: OverlayConfig = {
     ...roomState.overlay,
-    ...(skinParam ? { skin: skinParam } : {}),
-    layoutMode: effectiveLayoutMode,
+    skin: targetSkin,
+    layoutMode: resolved.mode,
+    ...(widthParam || heightParam
+      ? {
+          customSizeEnabled: resolved.allowCustomSize,
+          customWidth: resolved.width,
+          customHeight: resolved.height,
+        }
+      : {}),
   };
 
   return (
     <div
       className="bg-transparent overflow-hidden"
-      style={{ width: `${dims.width}px`, height: `${dims.height}px` }}
+      style={{ width: `${resolved.width}px`, height: `${resolved.height}px` }}
     >
       <ObsOverlayRenderer
         roomState={{ ...roomState, overlay: effectiveOverlay }}
         skinMods={mods}
-        skinOverride={skinParam}
-        layoutOverride={effectiveLayoutMode}
+        skinOverride={targetSkin}
+        layoutOverride={resolved.mode}
+        widthOverride={widthParam}
+        heightOverride={heightParam}
       />
     </div>
   );

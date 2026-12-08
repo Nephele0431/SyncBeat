@@ -38,6 +38,31 @@ export interface OverlaySkinModTokens {
   boxShadow?: string;
 }
 
+export interface OverlaySizeConstraints {
+  minWidth: number;
+  maxWidth: number;
+  minHeight: number;
+  maxHeight: number;
+}
+
+export interface OverlaySkinModLayoutPreset {
+  width: number;
+  height: number;
+}
+
+export interface OverlaySkinModLayout {
+  defaultMode?: OverlayLayoutMode;
+  allowCustomSize?: boolean;
+  paddingPx?: number;
+  queueRatio?: number;
+  vertical?: OverlaySkinModLayoutPreset;
+  horizontal?: OverlaySkinModLayoutPreset;
+  limits?: {
+    vertical?: Partial<OverlaySizeConstraints>;
+    horizontal?: Partial<OverlaySizeConstraints>;
+  };
+}
+
 export interface OverlaySkinMod {
   id: string;
   name: string;
@@ -47,6 +72,7 @@ export interface OverlaySkinMod {
   baseLayout: BuiltinOverlaySkin;
   previewSwatch: string;
   tokens: OverlaySkinModTokens;
+  layout?: OverlaySkinModLayout;
   customCss?: string;
   sourceDir: 'builtin' | 'user';
 }
@@ -188,6 +214,9 @@ export interface ConnectedDevice {
 export interface OverlayConfig {
   skin: OverlaySkin;
   layoutMode?: OverlayLayoutMode;
+  customSizeEnabled?: boolean;
+  customWidth?: number;
+  customHeight?: number;
   showCover: boolean;
   showRequester: boolean;
   showUpcoming: boolean;

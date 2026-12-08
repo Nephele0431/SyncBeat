@@ -1,4 +1,4 @@
-/* 淡紫色透明毛玻璃 Mod (lavender-frosted-glass) */
+/* 淡紫色透明毛玻璃 Mod (lavender-frosted-glass v1.1.0) */
 [data-skin-mod="lavender-frosted-glass"] {
   position: relative;
   backdrop-filter: blur(22px) saturate(165%);
@@ -34,7 +34,17 @@
 }
 
 [data-skin-mod="lavender-frosted-glass"] [data-skin-role="queue-item"] {
-  padding: 3px 6px;
+  padding: 4px 8px;
   border-radius: 8px;
-  background: rgba(255, 255, 255, 0.34);
+  background: rgba(255, 255, 255, 0.36);
+}
+
+/* 横向宽屏排版适配（待播队列在右侧时增强分隔质感） */
+[data-skin-mod="lavender-frosted-glass"][data-overlay-layout="horizontal"] [data-skin-role="queue"] {
+  border-left-color: rgba(168, 85, 247, 0.28);
+}
+
+[data-skin-mod="lavender-frosted-glass"][data-overlay-layout="horizontal"] [data-skin-role="queue-item"] {
+  padding: 3px 7px;
+  background: rgba(255, 255, 255, 0.4);
 }

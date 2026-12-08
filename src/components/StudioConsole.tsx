@@ -44,6 +44,11 @@ import {
   formatSourceLabel,
   formatTimeClock,
 } from '../utils/format';
+import {
+  clampInt,
+  getPresetOverlayDimensions,
+  resolveOverlayLayout,
+} from '../utils/overlayLayout';
 import { AccountsPanel, PortabilityPanel, UpdaterPanel } from './AccountAndPortabilityPanels';
 import { CoverArt } from './CoverArt';
 import { DesktopTitleBar } from './DesktopTitleBar';
@@ -263,16 +268,28 @@ export function StudioConsole({
     }
   };
 
+  const activeOverlayMod = state
+    ? skinMods.mods.find((m) => m.id === state.overlay.skin)
+    : undefined;
+  const resolvedOverlayLayout = resolveOverlayLayout(state?.overlay, activeOverlayMod);
+  const verticalPreset = getPresetOverlayDimensions('vertical', activeOverlayMod);
+  const horizontalPreset = getPresetOverlayDimensions('horizontal', activeOverlayMod);
+  const obsOverlayUrl = state
+    ? buildModeUrl(
+        'overlay',
+        state.roomCode,
+        state.overlay.skin,
+        resolvedOverlayLayout.mode,
+        resolvedOverlayLayout.isCustomSize
+          ? { width: resolvedOverlayLayout.width, height: resolvedOverlayLayout.height }
+          : null,
+      )
+    : '';
+
   const handleCopyObsUrl = async () => {
-    if (!state) return;
-    const url = buildModeUrl(
-      'overlay',
-      state.roomCode,
-      state.overlay.skin,
-      state.overlay.layoutMode || 'vertical',
-    );
+    if (!state || !obsOverlayUrl) return;
     try {
-      await navigator.clipboard.writeText(url);
+      await navigator.clipboard.writeText(obsOverlayUrl);
       setCopiedObs(true);
       notify('OBS 浏览器源地址已复制，可直接粘贴到 OBS Studio');
       setTimeout(() => setCopiedObs(false), 1800);
@@ -1576,19 +1593,14 @@ export function StudioConsole({
                       <div>
                         <h2 className="text-sm font-semibold">OBS 透明组件实时预览</h2>
                         <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                          棋盘格区域在 OBS Studio / B站直播姬浏览器源中将呈现完全透明 · 当前模式{' '}
+                          棋盘格区域在 OBS Studio / B站直播姬浏览器源中将呈现完全透明 · 当前尺寸{' '}
                           <span className="font-mono tabular-nums">
-                            {state.overlay.layoutMode === 'horizontal' ? '600 × 240' : '480 × 320'}
+                            {resolvedOverlayLayout.width} × {resolvedOverlayLayout.height}
                           </span>
                         </p>
                       </div>
                       <a
-                        href={buildModeUrl(
-                          'overlay',
-                          state.roomCode,
-                          state.overlay.skin,
-                          state.overlay.layoutMode || 'vertical',
-                        )}
+                        href={obsOverlayUrl}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
@@ -1607,28 +1619,48 @@ export function StudioConsole({
                     <div>
                       <h3 className="text-sm font-semibold">OBS 样式与浏览器源地址</h3>
                       <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                        更换皮肤或排版模式可实时同步生效，支持按需调整 OBS 浏览器源尺寸
+                        更换皮肤或排版模式可实时同步生效，支持在安全范围内自由调节组件尺寸
                       </p>
                     </div>
 
-                    {/* Layout Dimension Mode Selector */}
-                    <div className="space-y-2">
+                    {/* Layout Dimension Mode Selector + Custom Size Controls */}
+                    <div className="space-y-2.5">
                       <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
                         组件排版模式
                       </label>
                       <div className="grid grid-cols-2 gap-2">
                         {(
                           [
-                            ['vertical', '标准纵向 · 480×320', '待播队列在进度条下方'],
-                            ['horizontal', '宽屏横向 · 600×240', '待播队列在进度条右侧'],
+                            [
+                              'vertical',
+                              `标准纵向 · ${verticalPreset.width}×${verticalPreset.height}`,
+                              '待播队列在进度条下方',
+                            ],
+                            [
+                              'horizontal',
+                              `宽屏横向 · ${horizontalPreset.width}×${horizontalPreset.height}`,
+                              '待播队列在进度条右侧',
+                            ],
                           ] as const
                         ).map(([modeKey, title, desc]) => {
-                          const active = (state.overlay.layoutMode || 'vertical') === modeKey;
+                          const active = resolvedOverlayLayout.mode === modeKey;
                           return (
                             <button
                               key={modeKey}
                               type="button"
-                              onClick={() => void sync.updateOverlay({ layoutMode: modeKey })}
+                              onClick={() => {
+                                const nextPreset =
+                                  modeKey === 'horizontal' ? horizontalPreset : verticalPreset;
+                                void sync.updateOverlay({
+                                  layoutMode: modeKey,
+                                  ...(state.overlay.customSizeEnabled
+                                    ? {
+                                        customWidth: nextPreset.width,
+                                        customHeight: nextPreset.height,
+                                      }
+                                    : {}),
+                                });
+                              }}
                               className={`px-3 py-2 rounded-lg border text-left transition-colors ${
                                 active
                                   ? 'border-rose-600 bg-rose-50/70 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300'
@@ -1644,6 +1676,166 @@ export function StudioConsole({
                             </button>
                           );
                         })}
+                      </div>
+
+                      {/* Custom Size Guardrailed Panel */}
+                      <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              disabled={!resolvedOverlayLayout.allowCustomSize}
+                              checked={
+                                resolvedOverlayLayout.allowCustomSize &&
+                                Boolean(state.overlay.customSizeEnabled)
+                              }
+                              onChange={(e) => {
+                                const enabled = e.target.checked;
+                                void sync.updateOverlay({
+                                  customSizeEnabled: enabled,
+                                  customWidth: enabled
+                                    ? resolvedOverlayLayout.width
+                                    : resolvedOverlayLayout.presetWidth,
+                                  customHeight: enabled
+                                    ? resolvedOverlayLayout.height
+                                    : resolvedOverlayLayout.presetHeight,
+                                });
+                              }}
+                              className="accent-rose-600 disabled:opacity-50"
+                            />
+                            <span>自定义画布尺寸</span>
+                          </label>
+                          {resolvedOverlayLayout.allowCustomSize &&
+                            state.overlay.customSizeEnabled && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void sync.updateOverlay({
+                                    customSizeEnabled: false,
+                                    customWidth: resolvedOverlayLayout.presetWidth,
+                                    customHeight: resolvedOverlayLayout.presetHeight,
+                                  })
+                                }
+                                className="text-[11px] text-rose-600 dark:text-rose-400 hover:underline whitespace-nowrap"
+                              >
+                                恢复默认 ({resolvedOverlayLayout.presetWidth}×
+                                {resolvedOverlayLayout.presetHeight})
+                              </button>
+                            )}
+                        </div>
+
+                        {!resolvedOverlayLayout.allowCustomSize ? (
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            当前皮肤 Mod 已锁定推荐尺寸（{resolvedOverlayLayout.presetWidth}×
+                            {resolvedOverlayLayout.presetHeight}px）以保证最佳排版效果。
+                          </p>
+                        ) : state.overlay.customSizeEnabled ? (
+                          <div className="space-y-2.5 pt-0.5">
+                            <div className="space-y-1">
+                              <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-400">
+                                <span>
+                                  宽度（{resolvedOverlayLayout.limits.minWidth}–
+                                  {resolvedOverlayLayout.limits.maxWidth} px）
+                                </span>
+                                <div className="flex items-center gap-1">
+                                  <input
+                                    type="number"
+                                    min={resolvedOverlayLayout.limits.minWidth}
+                                    max={resolvedOverlayLayout.limits.maxWidth}
+                                    step={10}
+                                    value={resolvedOverlayLayout.width}
+                                    onChange={(e) => {
+                                      const val = Number(e.target.value);
+                                      if (!Number.isFinite(val)) return;
+                                      void sync.updateOverlay({
+                                        customSizeEnabled: true,
+                                        customWidth: clampInt(
+                                          val,
+                                          resolvedOverlayLayout.limits.minWidth,
+                                          resolvedOverlayLayout.limits.maxWidth,
+                                        ),
+                                        customHeight: resolvedOverlayLayout.height,
+                                      });
+                                    }}
+                                    className="w-16 px-1.5 py-0.5 text-right font-mono tabular-nums text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                                  />
+                                  <span className="font-mono">px</span>
+                                </div>
+                              </div>
+                              <input
+                                type="range"
+                                min={resolvedOverlayLayout.limits.minWidth}
+                                max={resolvedOverlayLayout.limits.maxWidth}
+                                step={10}
+                                value={resolvedOverlayLayout.width}
+                                onChange={(e) =>
+                                  void sync.updateOverlay({
+                                    customSizeEnabled: true,
+                                    customWidth: Number(e.target.value),
+                                    customHeight: resolvedOverlayLayout.height,
+                                  })
+                                }
+                                className="w-full accent-rose-600 cursor-pointer"
+                              />
+                            </div>
+
+                            <div className="space-y-1">
+                              <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-400">
+                                <span>
+                                  高度（{resolvedOverlayLayout.limits.minHeight}–
+                                  {resolvedOverlayLayout.limits.maxHeight} px）
+                                </span>
+                                <div className="flex items-center gap-1">
+                                  <input
+                                    type="number"
+                                    min={resolvedOverlayLayout.limits.minHeight}
+                                    max={resolvedOverlayLayout.limits.maxHeight}
+                                    step={10}
+                                    value={resolvedOverlayLayout.height}
+                                    onChange={(e) => {
+                                      const val = Number(e.target.value);
+                                      if (!Number.isFinite(val)) return;
+                                      void sync.updateOverlay({
+                                        customSizeEnabled: true,
+                                        customWidth: resolvedOverlayLayout.width,
+                                        customHeight: clampInt(
+                                          val,
+                                          resolvedOverlayLayout.limits.minHeight,
+                                          resolvedOverlayLayout.limits.maxHeight,
+                                        ),
+                                      });
+                                    }}
+                                    className="w-16 px-1.5 py-0.5 text-right font-mono tabular-nums text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                                  />
+                                  <span className="font-mono">px</span>
+                                </div>
+                              </div>
+                              <input
+                                type="range"
+                                min={resolvedOverlayLayout.limits.minHeight}
+                                max={resolvedOverlayLayout.limits.maxHeight}
+                                step={10}
+                                value={resolvedOverlayLayout.height}
+                                onChange={(e) =>
+                                  void sync.updateOverlay({
+                                    customSizeEnabled: true,
+                                    customWidth: resolvedOverlayLayout.width,
+                                    customHeight: Number(e.target.value),
+                                  })
+                                }
+                                className="w-full accent-rose-600 cursor-pointer"
+                              />
+                            </div>
+                          </div>
+                        ) : (
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            勾选后可在安全范围（宽 {resolvedOverlayLayout.limits.minWidth}–
+                            {resolvedOverlayLayout.limits.maxWidth}px，高{' '}
+                            {resolvedOverlayLayout.limits.minHeight}–
+                            {resolvedOverlayLayout.limits.maxHeight}px）内自由调整排版大小；也支持在 Mod 的{' '}
+                            <span className="font-mono">manifest.json</span> 中预设。
+                          </p>
+                        )}
                       </div>
                     </div>
 
@@ -1748,6 +1940,8 @@ export function StudioConsole({
                         <div className="space-y-2">
                           {skinMods.mods.map((mod) => {
                             const selected = state.overlay.skin === mod.id;
+                            const modV = getPresetOverlayDimensions('vertical', mod);
+                            const modH = getPresetOverlayDimensions('horizontal', mod);
                             return (
                               <button
                                 key={mod.id}
@@ -1759,6 +1953,10 @@ export function StudioConsole({
                                       ...(mod.tokens.accentColor
                                         ? { accentColor: mod.tokens.accentColor }
                                         : {}),
+                                      ...(mod.layout?.defaultMode
+                                        ? { layoutMode: mod.layout.defaultMode }
+                                        : {}),
+                                      customSizeEnabled: false,
                                     })
                                     .then(() => notify(`已切换至皮肤 Mod：${mod.name}`))
                                     .catch((e) => notify(e.message))
@@ -1788,6 +1986,21 @@ export function StudioConsole({
                                     {mod.description}
                                   </p>
                                 )}
+                                <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] font-mono tabular-nums text-slate-400 dark:text-slate-500">
+                                  <span>
+                                    纵向 {modV.width}×{modV.height}
+                                  </span>
+                                  <span>·</span>
+                                  <span>
+                                    横向 {modH.width}×{modH.height}
+                                  </span>
+                                  <span>·</span>
+                                  <span>
+                                    {mod.layout?.allowCustomSize === false
+                                      ? '锁定推荐尺寸'
+                                      : '支持自由尺寸'}
+                                  </span>
+                                </div>
                               </button>
                             );
                           })}
@@ -1868,21 +2081,16 @@ export function StudioConsole({
                     {/* Copy OBS Browser Source URL */}
                     <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2">
                       <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
-                        OBS 浏览器源 URL（建议尺寸{' '}
+                        OBS 浏览器源 URL（请填写尺寸{' '}
                         <span className="font-mono tabular-nums">
-                          {state.overlay.layoutMode === 'horizontal' ? '600 × 240' : '480 × 320'}
+                          {resolvedOverlayLayout.width} × {resolvedOverlayLayout.height}
                         </span>
                         ）
                       </label>
                       <input
                         type="text"
                         readOnly
-                        value={buildModeUrl(
-                          'overlay',
-                          state.roomCode,
-                          state.overlay.skin,
-                          state.overlay.layoutMode || 'vertical',
-                        )}
+                        value={obsOverlayUrl}
                         className="w-full px-3 py-2 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
                       />
                       <button

@@ -8,6 +8,11 @@
  *   3. 将下方选择器中的 "my-custom-skin" 替换为你的皮肤 ID
  *   4. 在客户端「OBS 透明组件」页点击「刷新 Mod」即可实时预览！
  *
+ * 可用排版属性与 CSS 变量：
+ *   [data-skin-mod="你的ID"][data-overlay-layout="vertical"]   -> 纵向排版模式
+ *   [data-skin-mod="你的ID"][data-overlay-layout="horizontal"] -> 横向宽屏模式
+ *   --overlay-width / --overlay-height / --overlay-padding     -> 当前画布尺寸与内边距
+ *
  * 可用元素钩子（data-skin-role）：
  *   [data-skin-mod="你的ID"]                                  -> 外层主容器卡片
  *   [data-skin-mod="你的ID"] [data-skin-role="cover"]         -> 专辑 / 视频封面容器
@@ -51,4 +56,9 @@
   padding: 4px 8px;
   border-radius: 8px;
   background: rgba(255, 255, 255, 0.06);
+}
+
+/* 横向宽屏排版时的专属微调示例 */
+[data-skin-mod="my-custom-skin"][data-overlay-layout="horizontal"] [data-skin-role="queue"] {
+  border-left-color: rgba(56, 189, 248, 0.26);
 }

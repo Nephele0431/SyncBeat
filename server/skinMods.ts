@@ -1,6 +1,21 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { BuiltinOverlaySkin, OverlaySkinMod, OverlaySkinModTokens } from '../src/types.ts';
+import type {
+  BuiltinOverlaySkin,
+  OverlayLayoutMode,
+  OverlaySizeConstraints,
+  OverlaySkinMod,
+  OverlaySkinModLayout,
+  OverlaySkinModTokens,
+} from '../src/types.ts';
+import {
+  GLOBAL_OVERLAY_DEFAULTS,
+  GLOBAL_OVERLAY_LIMITS,
+  OVERLAY_PADDING_LIMITS,
+  OVERLAY_QUEUE_RATIO_LIMITS,
+  clampFloat,
+  clampInt,
+} from '../src/utils/overlayLayout.ts';
 import { extractZipEntries } from './zipUtil.ts';
 
 const VALID_MOD_ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{1,47}$/;
@@ -65,9 +80,16 @@ export function sanitizeModCss(rawCss: string): string {
     .trim();
 }
 
-function copyFileIfMissing(src: string, dest: string): void {
-  if (fs.existsSync(src) && !fs.existsSync(dest)) {
+function copyFileIfMissingOrOutdated(src: string, dest: string): void {
+  if (!fs.existsSync(src)) return;
+  if (!fs.existsSync(dest)) {
     fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.copyFileSync(src, dest);
+    return;
+  }
+  const existingStat = fs.statSync(dest);
+  const srcStat = fs.statSync(src);
+  if (existingStat.size < srcStat.size) {
     fs.copyFileSync(src, dest);
   }
 }
@@ -80,32 +102,22 @@ export function ensureUserSkinModsFolder(): string {
       fs.mkdirSync(userDir, { recursive: true });
     }
 
-    // Always seed README.md (and refresh it if missing or empty)
-    const builtinReadme = path.join(builtinDir, 'README.md');
-    const readmeDest = path.join(userDir, 'README.md');
-    if (fs.existsSync(builtinReadme)) {
-      if (!fs.existsSync(readmeDest)) {
-        fs.copyFileSync(builtinReadme, readmeDest);
-      } else {
-        // Refresh guide if it was an older short version
-        const existingStat = fs.statSync(readmeDest);
-        const builtinStat = fs.statSync(builtinReadme);
-        if (existingStat.size < builtinStat.size) {
-          fs.copyFileSync(builtinReadme, readmeDest);
-        }
-      }
-    }
+    // Always seed README.md (and refresh it if missing or older shorter version)
+    copyFileIfMissingOrOutdated(
+      path.join(builtinDir, 'README.md'),
+      path.join(userDir, 'README.md'),
+    );
 
-    // Seed _template-custom-skin/ so users immediately see an editable reference template
+    // Seed _template-custom-skin/ so users immediately see an up-to-date editable reference template
     const templateSrcDir = path.join(builtinDir, TEMPLATE_FOLDER_NAME);
     const templateDestDir = path.join(userDir, TEMPLATE_FOLDER_NAME);
     if (fs.existsSync(templateSrcDir)) {
       fs.mkdirSync(templateDestDir, { recursive: true });
-      copyFileIfMissing(
+      copyFileIfMissingOrOutdated(
         path.join(templateSrcDir, 'manifest.json'),
         path.join(templateDestDir, 'manifest.json'),
       );
-      copyFileIfMissing(
+      copyFileIfMissingOrOutdated(
         path.join(templateSrcDir, 'skin.css'),
         path.join(templateDestDir, 'skin.css'),
       );
@@ -114,6 +126,109 @@ export function ensureUserSkinModsFolder(): string {
     // non-fatal if directory is read-only
   }
   return userDir;
+}
+
+function sanitizeModLimits(
+  raw: unknown,
+  mode: OverlayLayoutMode,
+): Partial<OverlaySizeConstraints> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const g = GLOBAL_OVERLAY_LIMITS[mode];
+  const minWidth =
+    typeof obj.minWidth === 'number' && Number.isFinite(obj.minWidth)
+      ? clampInt(obj.minWidth, g.minWidth, g.maxWidth)
+      : undefined;
+  const maxWidth =
+    typeof obj.maxWidth === 'number' && Number.isFinite(obj.maxWidth)
+      ? clampInt(obj.maxWidth, minWidth ?? g.minWidth, g.maxWidth)
+      : undefined;
+  const minHeight =
+    typeof obj.minHeight === 'number' && Number.isFinite(obj.minHeight)
+      ? clampInt(obj.minHeight, g.minHeight, g.maxHeight)
+      : undefined;
+  const maxHeight =
+    typeof obj.maxHeight === 'number' && Number.isFinite(obj.maxHeight)
+      ? clampInt(obj.maxHeight, minHeight ?? g.minHeight, g.maxHeight)
+      : undefined;
+
+  if (
+    minWidth === undefined &&
+    maxWidth === undefined &&
+    minHeight === undefined &&
+    maxHeight === undefined
+  ) {
+    return undefined;
+  }
+  return { minWidth, maxWidth, minHeight, maxHeight };
+}
+
+function sanitizeModLayout(raw: unknown): OverlaySkinModLayout | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+
+  const defaultMode: OverlayLayoutMode | undefined =
+    obj.defaultMode === 'horizontal'
+      ? 'horizontal'
+      : obj.defaultMode === 'vertical'
+        ? 'vertical'
+        : undefined;
+  const allowCustomSize =
+    typeof obj.allowCustomSize === 'boolean' ? obj.allowCustomSize : undefined;
+  const paddingPx =
+    typeof obj.paddingPx === 'number' && Number.isFinite(obj.paddingPx)
+      ? clampInt(obj.paddingPx, OVERLAY_PADDING_LIMITS.min, OVERLAY_PADDING_LIMITS.max)
+      : undefined;
+  const queueRatio =
+    typeof obj.queueRatio === 'number' && Number.isFinite(obj.queueRatio)
+      ? clampFloat(obj.queueRatio, OVERLAY_QUEUE_RATIO_LIMITS.min, OVERLAY_QUEUE_RATIO_LIMITS.max)
+      : undefined;
+
+  const rawLimits =
+    obj.limits && typeof obj.limits === 'object' && !Array.isArray(obj.limits)
+      ? (obj.limits as Record<string, unknown>)
+      : undefined;
+  const verticalLimits = sanitizeModLimits(rawLimits?.vertical, 'vertical');
+  const horizontalLimits = sanitizeModLimits(rawLimits?.horizontal, 'horizontal');
+
+  const sanitizePreset = (val: unknown, mode: OverlayLayoutMode) => {
+    if (!val || typeof val !== 'object' || Array.isArray(val)) return undefined;
+    const p = val as Record<string, unknown>;
+    const g = GLOBAL_OVERLAY_LIMITS[mode];
+    const modeLim = mode === 'vertical' ? verticalLimits : horizontalLimits;
+    const minW = modeLim?.minWidth ?? g.minWidth;
+    const maxW = modeLim?.maxWidth ?? g.maxWidth;
+    const minH = modeLim?.minHeight ?? g.minHeight;
+    const maxH = modeLim?.maxHeight ?? g.maxHeight;
+    if (typeof p.width !== 'number' && typeof p.height !== 'number') return undefined;
+    const def = GLOBAL_OVERLAY_DEFAULTS[mode];
+    return {
+      width: clampInt(typeof p.width === 'number' ? p.width : def.width, minW, maxW),
+      height: clampInt(typeof p.height === 'number' ? p.height : def.height, minH, maxH),
+    };
+  };
+
+  const vertical = sanitizePreset(obj.vertical, 'vertical');
+  const horizontal = sanitizePreset(obj.horizontal, 'horizontal');
+  const limits =
+    verticalLimits || horizontalLimits
+      ? {
+          ...(verticalLimits ? { vertical: verticalLimits } : {}),
+          ...(horizontalLimits ? { horizontal: horizontalLimits } : {}),
+        }
+      : undefined;
+
+  const result: OverlaySkinModLayout = {
+    ...(defaultMode ? { defaultMode } : {}),
+    ...(allowCustomSize !== undefined ? { allowCustomSize } : {}),
+    ...(paddingPx !== undefined ? { paddingPx } : {}),
+    ...(queueRatio !== undefined ? { queueRatio } : {}),
+    ...(vertical ? { vertical } : {}),
+    ...(horizontal ? { horizontal } : {}),
+    ...(limits ? { limits } : {}),
+  };
+
+  return Object.keys(result).length > 0 ? result : undefined;
 }
 
 function parseModManifest(
@@ -162,6 +277,8 @@ function parseModManifest(
     boxShadow: sanitizeTokenValue(rawTokens.boxShadow, 260),
   };
 
+  const layout = sanitizeModLayout(rawManifest.layout);
+
   return {
     id,
     name,
@@ -171,6 +288,7 @@ function parseModManifest(
     baseLayout,
     previewSwatch,
     tokens,
+    ...(layout ? { layout } : {}),
     customCss,
     sourceDir,
   };
@@ -323,6 +441,18 @@ export function createSkinModTemplate(preferredName?: string): {
       blurPx: 18,
       borderRadiusPx: 18,
       boxShadow: '0 14px 36px rgba(15, 23, 42, 0.42)',
+    },
+    layout: {
+      defaultMode: 'vertical',
+      allowCustomSize: true,
+      paddingPx: 20,
+      queueRatio: 0.4,
+      vertical: { width: 480, height: 320 },
+      horizontal: { width: 600, height: 240 },
+      limits: {
+        vertical: { minWidth: 360, maxWidth: 720, minHeight: 240, maxHeight: 580 },
+        horizontal: { minWidth: 480, maxWidth: 900, minHeight: 180, maxHeight: 380 },
+      },
     },
   };
 

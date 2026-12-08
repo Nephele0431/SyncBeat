@@ -54,6 +54,7 @@ export function buildModeUrl(
   roomCode: string,
   skin?: OverlaySkin,
   layoutMode?: OverlayLayoutMode,
+  customSize?: { width: number; height: number } | null,
 ): string {
   const url = new URL(window.location.href);
   url.search = '';
@@ -66,6 +67,10 @@ export function buildModeUrl(
   }
   if (mode === 'overlay' && layoutMode) {
     url.searchParams.set('layout', layoutMode);
+  }
+  if (mode === 'overlay' && customSize) {
+    url.searchParams.set('w', String(Math.round(customSize.width)));
+    url.searchParams.set('h', String(Math.round(customSize.height)));
   }
   return url.toString();
 }

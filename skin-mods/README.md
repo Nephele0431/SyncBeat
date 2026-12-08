@@ -1,6 +1,6 @@
 # 音律直播台 · OBS 组件皮肤 Mod 安装与制作指南 (`skin-mods/`)
 
-欢迎使用自定义组件皮肤系统！本目录已自带参考模板 `_template-custom-skin/`，你可以直接安装他人分享的皮肤压缩包，也可以基于模板快速定制属于你直播间的专属外观。
+欢迎使用自定义组件皮肤系统！本目录已自带参考模板 `_template-custom-skin/`，你可以直接安装他人分享的皮肤压缩包，也可以基于模板快速定制属于你直播间的专属外观与排版尺寸。
 
 ---
 
@@ -17,7 +17,7 @@
    ```text
    skin-mods/
      my-cool-skin/
-       manifest.json   # 必填：皮肤配置与配色变量
+       manifest.json   # 必填：皮肤配置、配色变量与排版尺寸约束
        skin.css        # 可选：自定义高级 CSS 样式
    ```
 3. 回到客户端 **「OBS 透明组件」** 页面点击 **「刷新 Mod」** 即可生效。
@@ -33,7 +33,7 @@
 > 注意：以下划线 `_` 开头的文件夹（如 `_template-custom-skin`）仅作为参考模板，不会被加载进正式皮肤列表。
 
 1. 复制 `_template-custom-skin` 文件夹，重命名为你的皮肤 ID（例如 `sakura-glass`）。
-2. 打开 `manifest.json`，把 `"id"` 改为 `"sakura-glass"`，并修改 `"name"`、配色等字段。
+2. 打开 `manifest.json`，把 `"id"` 改为 `"sakura-glass"`，并修改 `"name"`、配色与 `layout` 尺寸字段。
 3. 打开 `skin.css`，把选择器里的 `my-custom-skin` 替换为 `sakura-glass`。
 4. 在客户端点击 **「刷新 Mod」** 即可选中测试。
 
@@ -45,9 +45,9 @@
 {
   "id": "sakura-glass",
   "name": "樱花粉毛玻璃",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "你的昵称",
-  "description": "柔和渐变樱花粉，适合浅色/二次元直播画面",
+  "description": "柔和渐变樱花粉，支持纵向/横向排版与自定义尺寸",
   "baseLayout": "glass",
   "previewSwatch": "#f472b6",
   "tokens": {
@@ -62,15 +62,29 @@
     "blurPx": 20,
     "borderRadiusPx": 20,
     "boxShadow": "0 16px 40px rgba(236, 72, 153, 0.22)"
+  },
+  "layout": {
+    "defaultMode": "vertical",
+    "allowCustomSize": true,
+    "paddingPx": 20,
+    "queueRatio": 0.4,
+    "vertical": { "width": 480, "height": 320 },
+    "horizontal": { "width": 600, "height": 240 },
+    "limits": {
+      "vertical": { "minWidth": 360, "maxWidth": 720, "minHeight": 240, "maxHeight": 580 },
+      "horizontal": { "minWidth": 480, "maxWidth": 900, "minHeight": 180, "maxHeight": 380 }
+    }
   }
 }
 ```
+
+### 基础与配色字段（`tokens`）
 
 | 字段名 | 说明 | 可选值 / 示例 |
 | --- | --- | --- |
 | `id` | 皮肤唯一标识，需与文件夹名一致 | 仅限字母、数字、`-`、`_`，2~48 字符 |
 | `name` | 客户端里显示的中文/英文名称 | 最多 40 字 |
-| `version` | 版本号 | `"1.0.0"` |
+| `version` | 版本号 | `"1.1.0"` |
 | `author` | 作者署名 | 最多 32 字 |
 | `description` | 皮肤简介 | 最多 140 字 |
 | `baseLayout` | 基础排版骨架（4 选 1） | `"glass"` 卡片 / `"minimal"` 极简底栏 / `"vinyl"` 旋转黑胶 / `"video"` MV 视听窗 |
@@ -87,15 +101,35 @@
 | `tokens.borderRadiusPx` | 卡片外圆角大小（像素） | `0` ~ `40` |
 | `tokens.boxShadow` | 卡片投影样式 | `"0 16px 40px rgba(0,0,0,0.35)"` |
 
+### 排版与自由尺寸字段（`layout`，可选，兼容旧版 Mod）
+
+为保证直播画面展示效果，系统内置了全局安全尺寸范围，Mod 可在安全范围内定义推荐尺寸、队列占比或更严格的缩放上下限：
+
+- **全局纵向（`vertical`）安全范围**：宽 `340 ~ 760 px`，高 `220 ~ 640 px`（默认 `480 × 320`）
+- **全局横向（`horizontal`）安全范围**：宽 `460 ~ 960 px`，高 `160 ~ 420 px`（默认 `600 × 240`）
+
+| 字段名 | 说明 | 有效范围 / 默认值 |
+| --- | --- | --- |
+| `layout.defaultMode` | 切换到该 Mod 时的默认排版方向 | `"vertical"`（队列在下）或 `"horizontal"`（队列在右） |
+| `layout.allowCustomSize` | 是否允许用户在控制台自由调整画布宽高 | `true`（默认）或 `false`（锁定为推荐尺寸） |
+| `layout.paddingPx` | 卡片内边距（像素） | `12` ~ `32`（默认 `20`） |
+| `layout.queueRatio` | 待播队列区域占比（横向右侧栏宽度比 / MV 模式队列占比） | `0.25` ~ `0.55`（默认 `0.4`） |
+| `layout.vertical` | 纵向模式推荐尺寸 `{ width, height }` | 自动限制在纵向安全范围内 |
+| `layout.horizontal` | 横向模式推荐尺寸 `{ width, height }` | 自动限制在横向安全范围内 |
+| `layout.limits.vertical` | 该 Mod 纵向模式允许用户自定义的最小/最大宽高 | `{ minWidth, maxWidth, minHeight, maxHeight }` |
+| `layout.limits.horizontal` | 该 Mod 横向模式允许用户自定义的最小/最大宽高 | `{ minWidth, maxWidth, minHeight, maxHeight }` |
+
 ---
 
 ## 四、`skin.css` 可定制元素选择器一览
 
-所有自定义样式请统一加上 `[data-skin-mod="你的ID"]` 前缀，避免影响其他皮肤：
+所有自定义样式请统一加上 `[data-skin-mod="你的ID"]` 前缀，避免影响其他皮肤。外层容器同时注入了 `--overlay-width`、`--overlay-height`、`--overlay-padding`、`--overlay-queue-ratio` 四个 CSS 变量，方便做精细适配：
 
 | CSS 选择器 | 对应页面元素 |
 | --- | --- |
 | `[data-skin-mod="你的ID"]` | 最外层 OBS 组件卡片 |
+| `[data-skin-mod="你的ID"][data-overlay-layout="vertical"]` | 纵向排版时的外层卡片 |
+| `[data-skin-mod="你的ID"][data-overlay-layout="horizontal"]` | 横向宽屏排版时的外层卡片 |
 | `[data-skin-mod="你的ID"] [data-skin-role="cover"]` | 专辑封面 / 黑胶盘容器 |
 | `[data-skin-mod="你的ID"] [data-skin-role="meta"]` | 顶部音源来源、点歌人与时间信息 |
 | `[data-skin-mod="你的ID"] [data-skin-role="title"]` | 当前正在播放的歌曲标题 |

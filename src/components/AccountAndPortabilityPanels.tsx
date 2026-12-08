@@ -841,6 +841,13 @@ export function PortabilityPanel({
   const [bindingIdentity, setBindingIdentity] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const overlayCustomSize =
+    roomState.overlay.customSizeEnabled &&
+    typeof roomState.overlay.customWidth === 'number' &&
+    typeof roomState.overlay.customHeight === 'number'
+      ? { width: roomState.overlay.customWidth, height: roomState.overlay.customHeight }
+      : null;
+
   const links = {
     console: buildModeUrl('console', roomState.roomCode),
     remote: buildModeUrl('remote', roomState.roomCode),
@@ -850,6 +857,7 @@ export function PortabilityPanel({
       roomState.roomCode,
       roomState.overlay.skin,
       roomState.overlay.layoutMode || 'vertical',
+      overlayCustomSize,
     ),
   };
 
@@ -861,7 +869,15 @@ export function PortabilityPanel({
         if (d.dataUrl) setQrImg(d.dataUrl);
       })
       .catch(() => {});
-  }, [selectedQrMode, roomState.roomCode, roomState.overlay.skin, roomState.overlay.layoutMode]);
+  }, [
+    selectedQrMode,
+    roomState.roomCode,
+    roomState.overlay.skin,
+    roomState.overlay.layoutMode,
+    roomState.overlay.customSizeEnabled,
+    roomState.overlay.customWidth,
+    roomState.overlay.customHeight,
+  ]);
 
   const copyLink = async (key: string, value: string) => {
     try {

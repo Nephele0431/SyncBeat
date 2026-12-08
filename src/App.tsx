@@ -48,6 +48,8 @@ function readUrlContext(): {
   roomCode: string;
   skin?: OverlaySkin;
   layout?: OverlayLayoutMode;
+  width?: number;
+  height?: number;
 } {
   const params = new URLSearchParams(window.location.search);
   const rawMode = params.get('mode');
@@ -73,7 +75,12 @@ function readUrlContext(): {
   const layout: OverlayLayoutMode | undefined =
     rawLayout === 'vertical' || rawLayout === 'horizontal' ? rawLayout : undefined;
 
-  return { mode, roomCode, skin, layout };
+  const parsedW = Number(params.get('w'));
+  const parsedH = Number(params.get('h'));
+  const width = Number.isFinite(parsedW) && parsedW > 0 ? Math.round(parsedW) : undefined;
+  const height = Number.isFinite(parsedH) && parsedH > 0 ? Math.round(parsedH) : undefined;
+
+  return { mode, roomCode, skin, layout, width, height };
 }
 
 export default function App() {
@@ -136,6 +143,8 @@ export default function App() {
         roomCode={urlCtx.roomCode}
         skinParam={urlCtx.skin}
         layoutParam={urlCtx.layout}
+        widthParam={urlCtx.width}
+        heightParam={urlCtx.height}
       />
     );
   }

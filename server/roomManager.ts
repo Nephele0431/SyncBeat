@@ -15,6 +15,7 @@ import type {
   RoomState,
   SearchResultItem,
 } from '../src/types.ts';
+import { GLOBAL_OVERLAY_LIMITS, clampInt } from '../src/utils/overlayLayout.ts';
 import { BilibiliLiveBridge } from './bilibiliLive.ts';
 import {
   DEFAULT_FOLIA_BASE_URL,
@@ -1260,6 +1261,17 @@ export class RoomManager {
     const nextPatch: Partial<OverlayConfig> = { ...patch };
     if (nextPatch.layoutMode !== undefined) {
       nextPatch.layoutMode = nextPatch.layoutMode === 'horizontal' ? 'horizontal' : 'vertical';
+    }
+    const targetMode = nextPatch.layoutMode || room.state.overlay.layoutMode || 'vertical';
+    const limits = GLOBAL_OVERLAY_LIMITS[targetMode];
+    if (nextPatch.customSizeEnabled !== undefined) {
+      nextPatch.customSizeEnabled = Boolean(nextPatch.customSizeEnabled);
+    }
+    if (nextPatch.customWidth !== undefined) {
+      nextPatch.customWidth = clampInt(Number(nextPatch.customWidth), limits.minWidth, limits.maxWidth);
+    }
+    if (nextPatch.customHeight !== undefined) {
+      nextPatch.customHeight = clampInt(Number(nextPatch.customHeight), limits.minHeight, limits.maxHeight);
     }
     room.state.overlay = { ...room.state.overlay, ...nextPatch };
     this.schedulePersist();

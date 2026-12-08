@@ -1,9 +1,9 @@
 {
   "id": "lavender-frosted-glass",
   "name": "淡紫色透明毛玻璃",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "SyncBeat Mod Lab",
-  "description": "轻透薰衣草淡紫渐变毛玻璃，柔和微光高光描边与高对比深紫排版，透明背景适配各类直播画面",
+  "description": "轻透薰衣草淡紫渐变毛玻璃，柔和微光高光描边与高对比深紫排版，已适配纵向/横向双模式与安全范围内的自定义画布尺寸",
   "baseLayout": "glass",
   "previewSwatch": "#c4b5fd",
   "tokens": {
@@ -18,5 +18,33 @@
     "blurPx": 22,
     "borderRadiusPx": 20,
     "boxShadow": "0 14px 36px rgba(109, 40, 217, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.82), inset 0 0 0 1px rgba(192, 132, 252, 0.28)"
+  },
+  "layout": {
+    "defaultMode": "vertical",
+    "allowCustomSize": true,
+    "paddingPx": 20,
+    "queueRatio": 0.4,
+    "vertical": {
+      "width": 480,
+      "height": 320
+    },
+    "horizontal": {
+      "width": 620,
+      "height": 240
+    },
+    "limits": {
+      "vertical": {
+        "minWidth": 360,
+        "maxWidth": 720,
+        "minHeight": 240,
+        "maxHeight": 580
+      },
+      "horizontal": {
+        "minWidth": 480,
+        "maxWidth": 900,
+        "minHeight": 180,
+        "maxHeight": 380
+      }
+    }
   }
 }

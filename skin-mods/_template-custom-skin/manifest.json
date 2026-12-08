@@ -1,9 +1,9 @@
 {
   "id": "my-custom-skin",
   "name": "自定义皮肤模板（示例）",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "你的昵称",
-  "description": "复制本文件夹并改名（去掉开头的下划线 _），修改颜色变量与 skin.css 即可生效。",
+  "description": "复制本文件夹并改名（去掉开头的下划线 _），可自由修改配色、排版默认尺寸与允许缩放范围。",
   "baseLayout": "glass",
   "previewSwatch": "#38bdf8",
   "tokens": {
@@ -18,5 +18,33 @@
     "blurPx": 18,
     "borderRadiusPx": 18,
     "boxShadow": "0 14px 36px rgba(15, 23, 42, 0.42)"
+  },
+  "layout": {
+    "defaultMode": "vertical",
+    "allowCustomSize": true,
+    "paddingPx": 20,
+    "queueRatio": 0.4,
+    "vertical": {
+      "width": 480,
+      "height": 320
+    },
+    "horizontal": {
+      "width": 600,
+      "height": 240
+    },
+    "limits": {
+      "vertical": {
+        "minWidth": 360,
+        "maxWidth": 720,
+        "minHeight": 240,
+        "maxHeight": 580
+      },
+      "horizontal": {
+        "minWidth": 480,
+        "maxWidth": 900,
+        "minHeight": 180,
+        "maxHeight": 380
+      }
+    }
   }
 }
