@@ -119,7 +119,7 @@ export function useRoomSync(
     if (hostTokenRef.current) {
       initHeaders.Authorization = `Bearer ${hostTokenRef.current}`;
     }
-    fetch(`/api/rooms/${encodeURIComponent(roomCode)}`, {
+    fetch(`/api/rooms/${encodeURIComponent(roomCode)}?role=${encodeURIComponent(role)}`, {
       credentials: 'same-origin',
       headers: initHeaders,
     })
@@ -184,6 +184,9 @@ export function useRoomSync(
         if (disposed) return;
         retryMs = 1000;
         setWsConnected(true);
+        if ((role === 'console' || role === 'remote') && hostTokenRef.current) {
+          ws.send(JSON.stringify({ type: 'auth:upgrade', token: hostTokenRef.current }));
+        }
       };
 
       ws.onmessage = (event) => {
@@ -261,18 +264,26 @@ export function useRoomSync(
 
   const verifyPasscode = useCallback(
     async (passcode: string) => {
-      const res = await apiFetch<{ ok: boolean; token: string }>(
+      const res = await apiFetch<{ ok: boolean; token: string; state?: RoomState }>(
         `/api/rooms/${encodeURIComponent(roomCode)}/auth/verify`,
         {
           method: 'POST',
           body: JSON.stringify({ passcode }),
         },
       );
+      hostTokenRef.current = res.token;
       setHostToken(res.token);
       setAuthRequired(false);
+      if (res.state) {
+        setRoomState(res.state);
+      }
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN && (role === 'console' || role === 'remote')) {
+        ws.send(JSON.stringify({ type: 'auth:upgrade', token: res.token }));
+      }
       return res.token;
     },
-    [apiFetch, roomCode],
+    [apiFetch, roomCode, role],
   );
 
   const setPasscode = useCallback(
@@ -284,11 +295,20 @@ export function useRoomSync(
           body: JSON.stringify({ passcode }),
         },
       );
+      hostTokenRef.current = res.token;
       setHostToken(res.token);
       setAuthRequired(false);
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN && (role === 'console' || role === 'remote')) {
+        if (res.token) {
+          ws.send(JSON.stringify({ type: 'auth:upgrade', token: res.token }));
+        } else if (!res.hasHostPasscode) {
+          ws.send(JSON.stringify({ type: 'auth:upgrade' }));
+        }
+      }
       return res;
     },
-    [apiFetch, roomCode],
+    [apiFetch, roomCode, role],
   );
 
   const logoutHost = useCallback(async () => {
@@ -299,6 +319,10 @@ export function useRoomSync(
     hostTokenRef.current = '';
     setHostToken('');
     setAuthRequired(true);
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'auth:downgrade' }));
+    }
   }, [apiFetch, roomCode]);
 
   const bindIdentityCode = useCallback(

@@ -264,9 +264,11 @@ export function createSyncBeatApp(): SyncBeatAppBundle {
 
   app.get('/api/rooms/:roomCode', (req, res) => {
     const code = sanitizeRoomCode(req.params.roomCode);
-    const state = roomManager.getRoomState(code);
     const cookieToken = getCookieTokenForRoom(req.headers.cookie, code);
     const authorized = roomManager.isAuthorizedHost(code, req.headers.authorization, cookieToken);
+    const roleParam = String(req.query.role || '').toLowerCase();
+    const includeHostData = authorized && roleParam !== 'overlay' && roleParam !== 'request';
+    const state = roomManager.getScopedRoomState(code, includeHostData);
     res.setHeader('X-SyncBeat-Host-Authorized', authorized ? '1' : '0');
     res.json(state);
   });
@@ -280,7 +282,7 @@ export function createSyncBeatApp(): SyncBeatAppBundle {
       return;
     }
     setHostSessionCookie(req, res, code, token);
-    res.json({ ok: true, token });
+    res.json({ ok: true, token, state: roomManager.getRoomState(code) });
   });
 
   app.post('/api/rooms/:roomCode/auth/passcode', (req, res) => {
@@ -338,7 +340,9 @@ export function createSyncBeatApp(): SyncBeatAppBundle {
       return;
     }
     try {
-      const authCtx = roomManager.getProviderAuthContext(code);
+      const cookieToken = getCookieTokenForRoom(req.headers.cookie, code);
+      const isHost = roomManager.isAuthorizedHost(code, req.headers.authorization, cookieToken);
+      const authCtx = isHost ? roomManager.getProviderAuthContext(code) : {};
       const enabledSources = roomManager.getEnabledSources(code);
       const results = await parseDirectInputOrSearch(q, source, authCtx, enabledSources);
       res.json({ results });
@@ -355,7 +359,10 @@ export function createSyncBeatApp(): SyncBeatAppBundle {
     const track = req.body?.track as SearchResultItem | undefined;
     const requesterName = String(req.body?.requesterName || '观众').slice(0, 32);
     const requesterUid = req.body?.requesterUid ? String(req.body.requesterUid).slice(0, 32) : undefined;
-    const isHost = roomManager.isAuthorizedHost(code, req.headers.authorization);
+    const cookieToken = getCookieTokenForRoom(req.headers.cookie, code);
+    const isHost =
+      roomManager.isAuthorizedHost(code, req.headers.authorization, cookieToken) &&
+      (Boolean(req.headers.authorization) || !cookieToken || passesCookieCsrfCheck(req));
     const bypassRules = Boolean(req.body?.bypassRules) && isHost;
     const pin = Boolean(req.body?.pin) && isHost;
     const guardLevel = Number(req.body?.guardLevel || 0) as GuardLevel;
@@ -542,7 +549,8 @@ export function createSyncBeatApp(): SyncBeatAppBundle {
   // Portable Config Export / Import & QR Share
   // ==========================================
   app.get('/api/rooms/:roomCode/export', (req, res) => {
-    const code = sanitizeRoomCode(req.params.roomCode);
+    const code = requireHost(req, res);
+    if (!code) return;
     const snapshot = roomManager.exportPortableConfig(code);
     res.json(snapshot);
   });
@@ -1048,8 +1056,11 @@ export function createSyncBeatApp(): SyncBeatAppBundle {
           : 'console';
       const label = url.searchParams.get('label') || undefined;
       const wsCookieToken = getCookieTokenForRoom(req.headers.cookie, roomCode);
+      const initialPrivileged =
+        (role === 'console' || role === 'remote') &&
+        roomManager.isAuthorizedHost(roomCode, undefined, wsCookieToken);
 
-      const clientId = roomManager.registerClient(roomCode, ws, role, label);
+      const clientId = roomManager.registerClient(roomCode, ws, role, label, initialPrivileged);
 
       ws.on('message', (raw) => {
         try {
@@ -1060,6 +1071,22 @@ export function createSyncBeatApp(): SyncBeatAppBundle {
           };
           if (msg.type === 'ping') {
             ws.send(JSON.stringify({ type: 'pong', timestamp: Date.now() }));
+            return;
+          }
+          if (msg.type === 'auth:upgrade') {
+            if (role === 'console' || role === 'remote') {
+              const authHeader =
+                typeof msg.token === 'string' && msg.token.trim()
+                  ? `Bearer ${msg.token.trim()}`
+                  : undefined;
+              if (roomManager.isAuthorizedHost(roomCode, authHeader, wsCookieToken)) {
+                roomManager.setClientPrivilege(roomCode, clientId, true);
+              }
+            }
+            return;
+          }
+          if (msg.type === 'auth:downgrade') {
+            roomManager.setClientPrivilege(roomCode, clientId, false);
             return;
           }
           if (msg.type === 'playback:progress' && typeof msg.payload?.positionSec === 'number') {

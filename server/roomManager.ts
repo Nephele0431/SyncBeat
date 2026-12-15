@@ -62,7 +62,7 @@ interface ActiveRoom {
   state: RoomState;
   secrets: RoomSecrets;
   idleCustomized: boolean;
-  clients: Map<string, { ws: WebSocket; device: ConnectedDevice }>;
+  clients: Map<string, { ws: WebSocket; device: ConnectedDevice; isPrivileged: boolean }>;
   userCooldowns: Map<string, number>;
   liveBridge: BilibiliLiveBridge;
 }
@@ -540,6 +540,57 @@ export class RoomManager {
     return room.state;
   }
 
+  private redactTrackForPublic(track: MediaTrack): MediaTrack {
+    const { requesterUid: _uid, ...safeTrack } = track;
+    return safeTrack;
+  }
+
+  private redactPlaybackForPublic(playback: RoomState['playback']): RoomState['playback'] {
+    return {
+      ...playback,
+      currentTrack: playback.currentTrack ? this.redactTrackForPublic(playback.currentTrack) : null,
+    };
+  }
+
+  redactRoomStateForPublic(state: RoomState): RoomState {
+    return {
+      ...state,
+      playback: this.redactPlaybackForPublic(state.playback),
+      queue: state.queue.map((t) => this.redactTrackForPublic(t)),
+      history: [],
+      idlePlaylist: [],
+      rules: {
+        ...state.rules,
+        blacklistKeywords: [],
+        danmakuCaptureKeywords: [],
+      },
+      accounts: {
+        bilibili: { loggedIn: false },
+        netease: { loggedIn: false },
+        qqmusic: { loggedIn: false },
+        kugou: { loggedIn: false },
+      },
+      foliaBridge: {
+        enabled: false,
+        connected: false,
+        baseUrl: '',
+        hasToken: false,
+        syncPlaybackToFolia: false,
+      },
+      liveBridge: {
+        bilibiliRoomId: '',
+        connected: state.liveBridge.connected,
+      },
+      danmakuLog: [],
+      devices: [],
+    };
+  }
+
+  getScopedRoomState(rawCode: string, includeHostData: boolean): RoomState {
+    const room = this.getOrCreateRoom(rawCode);
+    return includeHostData ? room.state : this.redactRoomStateForPublic(room.state);
+  }
+
   getProviderAuthContext(rawCode: string): ProviderAuthContext {
     const room = this.getOrCreateRoom(rawCode);
     return {
@@ -639,12 +690,20 @@ export class RoomManager {
       room.secrets.hostPasscodeHash = undefined;
       room.state.hasHostPasscode = Boolean(room.secrets.identityCodeHash);
       const token = room.secrets.identityCodeHash ? this.issueHostToken(room) : '';
+      if (room.state.hasHostPasscode) {
+        for (const client of room.clients.values()) {
+          client.isPrivileged = false;
+        }
+      }
       this.flushPersist();
       this.broadcastRoomState(room);
       return token;
     }
     room.secrets.hostPasscodeHash = hashPasscode(cleaned);
     room.state.hasHostPasscode = true;
+    for (const client of room.clients.values()) {
+      client.isPrivileged = false;
+    }
     const token = this.issueHostToken(room);
     this.flushPersist();
     this.broadcastRoomState(room);
@@ -782,7 +841,13 @@ export class RoomManager {
     };
   }
 
-  registerClient(rawCode: string, ws: WebSocket, role: ClientRole, label?: string): string {
+  registerClient(
+    rawCode: string,
+    ws: WebSocket,
+    role: ClientRole,
+    label?: string,
+    isPrivileged = false,
+  ): string {
     const room = this.getOrCreateRoom(rawCode);
     const clientId = crypto.randomUUID();
     const roleLabelMap: Record<ClientRole, string> = {
@@ -797,14 +862,33 @@ export class RoomManager {
       label: label || roleLabelMap[role],
       connectedAt: Date.now(),
     };
-    room.clients.set(clientId, { ws, device });
+    const privileged = Boolean(isPrivileged && (role === 'console' || role === 'remote'));
+    room.clients.set(clientId, { ws, device, isPrivileged: privileged });
     room.state.devices = Array.from(room.clients.values()).map((c) => c.device);
 
-    // Send full initial state to this client
-    this.safeSend(ws, { type: 'room:state', payload: room.state });
-    // Notify others of updated device list
-    this.broadcast(room, { type: 'devices:update', payload: room.state.devices });
+    // Send scoped initial state based on client role & host authorization
+    this.safeSend(ws, {
+      type: 'room:state',
+      payload: privileged ? room.state : this.redactRoomStateForPublic(room.state),
+    });
+    // Notify privileged host consoles of updated device list only
+    this.broadcast(room, { type: 'devices:update', payload: room.state.devices }, true);
     return clientId;
+  }
+
+  setClientPrivilege(rawCode: string, clientId: string, isPrivileged: boolean): void {
+    const code = sanitizeRoomCode(rawCode);
+    const room = this.rooms.get(code);
+    if (!room) return;
+    const client = room.clients.get(clientId);
+    if (!client) return;
+    const canBePrivileged = client.device.role === 'console' || client.device.role === 'remote';
+    const nextPrivileged = Boolean(isPrivileged && canBePrivileged);
+    client.isPrivileged = nextPrivileged;
+    this.safeSend(client.ws, {
+      type: 'room:state',
+      payload: nextPrivileged ? room.state : this.redactRoomStateForPublic(room.state),
+    });
   }
 
   unregisterClient(rawCode: string, clientId: string): void {
@@ -813,7 +897,7 @@ export class RoomManager {
     if (!room) return;
     room.clients.delete(clientId);
     room.state.devices = Array.from(room.clients.values()).map((c) => c.device);
-    this.broadcast(room, { type: 'devices:update', payload: room.state.devices });
+    this.broadcast(room, { type: 'devices:update', payload: room.state.devices }, true);
   }
 
   private safeSend(ws: WebSocket, msg: unknown): void {
@@ -826,9 +910,10 @@ export class RoomManager {
     }
   }
 
-  private broadcast(room: ActiveRoom, msg: unknown): void {
+  private broadcast(room: ActiveRoom, msg: unknown, privilegedOnly = false): void {
     const serialized = JSON.stringify(msg);
-    for (const { ws } of room.clients.values()) {
+    for (const { ws, isPrivileged } of room.clients.values()) {
+      if (privilegedOnly && !isPrivileged) continue;
       if (ws.readyState === 1) {
         try {
           ws.send(serialized);
@@ -839,13 +924,78 @@ export class RoomManager {
     }
   }
 
+  private broadcastQueueUpdate(room: ActiveRoom): void {
+    let fullSerialized: string | null = null;
+    let publicSerialized: string | null = null;
+    for (const { ws, isPrivileged } of room.clients.values()) {
+      if (ws.readyState !== 1) continue;
+      try {
+        if (isPrivileged) {
+          fullSerialized ??= JSON.stringify({ type: 'queue:update', payload: room.state.queue });
+          ws.send(fullSerialized);
+        } else {
+          publicSerialized ??= JSON.stringify({
+            type: 'queue:update',
+            payload: room.state.queue.map((t) => this.redactTrackForPublic(t)),
+          });
+          ws.send(publicSerialized);
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  private broadcastPlaybackUpdate(room: ActiveRoom): void {
+    let fullSerialized: string | null = null;
+    let publicSerialized: string | null = null;
+    for (const { ws, isPrivileged } of room.clients.values()) {
+      if (ws.readyState !== 1) continue;
+      try {
+        if (isPrivileged) {
+          fullSerialized ??= JSON.stringify({
+            type: 'playback:update',
+            payload: room.state.playback,
+          });
+          ws.send(fullSerialized);
+        } else {
+          publicSerialized ??= JSON.stringify({
+            type: 'playback:update',
+            payload: this.redactPlaybackForPublic(room.state.playback),
+          });
+          ws.send(publicSerialized);
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+
   broadcastRoomState(room: ActiveRoom): void {
-    this.broadcast(room, { type: 'room:state', payload: room.state });
+    let fullSerialized: string | null = null;
+    let publicSerialized: string | null = null;
+    for (const { ws, isPrivileged } of room.clients.values()) {
+      if (ws.readyState !== 1) continue;
+      try {
+        if (isPrivileged) {
+          fullSerialized ??= JSON.stringify({ type: 'room:state', payload: room.state });
+          ws.send(fullSerialized);
+        } else {
+          publicSerialized ??= JSON.stringify({
+            type: 'room:state',
+            payload: this.redactRoomStateForPublic(room.state),
+          });
+          ws.send(publicSerialized);
+        }
+      } catch {
+        // ignore
+      }
+    }
   }
 
   private pushDanmakuEvent(room: ActiveRoom, item: DanmakuEventItem): void {
     room.state.danmakuLog = [item, ...room.state.danmakuLog].slice(0, 80);
-    this.broadcast(room, { type: 'danmaku:event', payload: item });
+    this.broadcast(room, { type: 'danmaku:event', payload: item }, true);
   }
 
   setBilibiliSession(rawCode: string, cookieString: string, profile: AccountProfile): RoomState {
@@ -1162,7 +1312,7 @@ export class RoomManager {
     if (!current || current.isIdleTrack) {
       await this.playNext(rawCode);
     } else {
-      this.broadcast(room, { type: 'queue:update', payload: room.state.queue });
+      this.broadcastQueueUpdate(room);
     }
 
     return {
@@ -1343,7 +1493,7 @@ export class RoomManager {
       ).catch(() => {});
     }
 
-    this.broadcast(room, { type: 'playback:update', payload: room.state.playback });
+    this.broadcastPlaybackUpdate(room);
     return room.state;
   }
 
@@ -1426,7 +1576,7 @@ export class RoomManager {
     }
 
     this.schedulePersist();
-    this.broadcast(room, { type: 'queue:update', payload: room.state.queue });
+    this.broadcastQueueUpdate(room);
     return room.state;
   }
 
@@ -1918,7 +2068,7 @@ export class RoomManager {
         const realIdx = room.state.queue.length - 1 - idx;
         const [removed] = room.state.queue.splice(realIdx, 1);
         this.schedulePersist();
-        this.broadcast(room, { type: 'queue:update', payload: room.state.queue });
+        this.broadcastQueueUpdate(room);
         const note = `已撤回《${removed.title}》`;
         this.pushDanmakuEvent(room, {
           id: `dm-${crypto.randomUUID()}`,

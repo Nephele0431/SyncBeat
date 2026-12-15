@@ -348,7 +348,7 @@ async function resolveNetEaseAuthenticatedUrl(
   return { trialUrl, code: lastCode, fee: lastFee };
 }
 
-export async function searchNetEase(keyword: string, limit = 10, neteaseCookie?: string): Promise<SearchResultItem[]> {
+export async function searchNetEase(keyword: string, limit = 10, _neteaseCookie?: string): Promise<SearchResultItem[]> {
   const query = keyword.trim();
   if (!query) return [];
 
@@ -366,7 +366,7 @@ export async function searchNetEase(keyword: string, limit = 10, neteaseCookie?:
           'User-Agent': UA,
           Referer: 'https://music.163.com/',
           'Content-Type': 'application/x-www-form-urlencoded',
-          Cookie: buildNetEaseCookieHeader(neteaseCookie),
+          Cookie: buildNetEaseCookieHeader(),
         },
         signal: AbortSignal.timeout(7000),
       });
@@ -840,12 +840,12 @@ export async function getQQMusicSongByMid(
 export async function searchQQMusic(
   keyword: string,
   limit = 10,
-  qqCookie?: string,
+  _qqCookie?: string,
 ): Promise<SearchResultItem[]> {
   const query = keyword.trim();
   if (!query) return [];
 
-  // 1. Primary: QQ Music Desktop SearchCgiServer (u.y.qq.com/cgi-bin/musicu.fcg)
+  // 1. Primary: QQ Music Desktop SearchCgiServer (anonymous public search — never sends user cookies)
   try {
     const res = await fetch('https://u.y.qq.com/cgi-bin/musicu.fcg', {
       method: 'POST',
@@ -855,7 +855,6 @@ export async function searchQQMusic(
         Referer: 'https://y.qq.com/',
         Origin: 'https://y.qq.com',
         'Content-Type': 'application/json',
-        ...(qqCookie ? { Cookie: qqCookie } : {}),
       },
       body: JSON.stringify({
         comm: {
@@ -867,10 +866,7 @@ export async function searchQQMusic(
           notice: 0,
           platform: 'yqq.json',
           needNewCode: 1,
-          uin: extractQqUinFromCookie(qqCookie),
-          ...(extractQqAuthKeyFromCookie(qqCookie)
-            ? { authst: extractQqAuthKeyFromCookie(qqCookie) }
-            : {}),
+          uin: '0',
         },
         req: {
           method: 'DoSearchForQQMusicDesktop',
@@ -931,7 +927,7 @@ export async function searchQQMusic(
     // fall through to smartbox_new.fcg
   }
 
-  // 2. Fallback: QQ Music smartbox_new.fcg + detail enrichment
+  // 2. Fallback: QQ Music smartbox_new.fcg + detail enrichment (anonymous public search)
   try {
     const res = await fetch(
       `https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg?is_xml=0&format=json&key=${encodeURIComponent(query)}`,
@@ -940,7 +936,6 @@ export async function searchQQMusic(
           ...getChinaMainlandHeaders(),
           'User-Agent': UA,
           Referer: 'https://y.qq.com/',
-          ...(qqCookie ? { Cookie: qqCookie } : {}),
         },
         signal: AbortSignal.timeout(6000),
       },
@@ -961,7 +956,7 @@ export async function searchQQMusic(
 
     const enriched = await Promise.all(
       items.map(async (item) => {
-        const detail = await getQQMusicSongByMid(String(item.mid), qqCookie);
+        const detail = await getQQMusicSongByMid(String(item.mid));
         if (detail) return detail;
         return {
           sourceId: String(item.mid),
@@ -983,12 +978,12 @@ export async function searchQQMusic(
 export async function searchKugouMusic(
   keyword: string,
   limit = 10,
-  kugouCookie?: string,
+  _kugouCookie?: string,
 ): Promise<SearchResultItem[]> {
   const query = keyword.trim();
   if (!query) return [];
 
-  // 1. Primary: Kugou mobilecdn search API
+  // 1. Primary: Kugou public search API (strictly cookie-less — never transmit credentials over HTTP)
   try {
     const res = await fetch(
       `http://mobilecdn.kugou.com/api/v3/search/song?format=json&keyword=${encodeURIComponent(query)}&page=1&pagesize=${limit}&showtype=1`,
@@ -997,7 +992,6 @@ export async function searchKugouMusic(
           ...getChinaMainlandHeaders(),
           'User-Agent': UA,
           Referer: 'https://www.kugou.com/',
-          ...(kugouCookie ? { Cookie: kugouCookie } : {}),
         },
         signal: AbortSignal.timeout(6000),
       },
@@ -1041,16 +1035,15 @@ export async function searchKugouMusic(
     // fall through to songsearch.kugou.com
   }
 
-  // 2. Fallback: Kugou Web song_search_v2
+  // 2. Fallback: Kugou Web song_search_v2 over HTTPS (cookie-less)
   try {
     const res = await fetch(
-      `http://songsearch.kugou.com/song_search_v2?keyword=${encodeURIComponent(query)}&page=1&pagesize=${limit}&platform=WebFilter&format=json`,
+      `https://songsearch.kugou.com/song_search_v2?keyword=${encodeURIComponent(query)}&page=1&pagesize=${limit}&platform=WebFilter&format=json`,
       {
         headers: {
           ...getChinaMainlandHeaders(),
           'User-Agent': UA,
           Referer: 'https://www.kugou.com/',
-          ...(kugouCookie ? { Cookie: kugouCookie } : {}),
         },
         signal: AbortSignal.timeout(6000),
       },
@@ -1989,13 +1982,13 @@ async function fetchBilibiliAudioMenu(
 async function fetchKugouPlaylist(
   specialId: string,
   limit: number,
-  kugouCookie?: string,
+  _kugouCookie?: string,
 ): Promise<ImportedPlaylistResult> {
+  // Public special playlist endpoint uses HTTP — never attach user cookies over plaintext HTTP
   const headers: Record<string, string> = {
     ...getChinaMainlandHeaders(),
     'User-Agent': UA,
     Referer: 'https://www.kugou.com/',
-    ...(kugouCookie ? { Cookie: kugouCookie } : {}),
   };
 
   const [songRes, infoRes] = await Promise.all([
@@ -2191,35 +2184,80 @@ async function probePlayableStream(
   referer?: string,
   cookie?: string,
 ): Promise<{ ok: boolean; finalUrl: string }> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 5000);
+  let initialUrl: URL;
   try {
-    const useChinaHeaders = isAllowedProxyUrl(rawUrl).ok;
-    const res = await fetch(rawUrl, {
-      method: 'GET',
-      redirect: 'follow',
-      headers: {
-        ...(useChinaHeaders ? getChinaMainlandHeaders() : {}),
-        'User-Agent': UA,
-        Range: 'bytes=0-1024',
-        ...(referer ? { Referer: referer } : {}),
-        ...(cookie ? { Cookie: cookie } : {}),
-      },
-      signal: controller.signal,
-    });
-    const contentType = (res.headers.get('content-type') || '').toLowerCase();
-    const finalUrl = res.url || rawUrl;
-    void res.body?.cancel().catch(() => {});
-    const isMediaContent =
-      contentType.includes('audio') ||
-      contentType.includes('video') ||
-      contentType.includes('octet-stream') ||
-      contentType.includes('mpegurl') ||
-      contentType === '';
-    const ok = res.ok && isMediaContent && !finalUrl.includes('/404');
-    return { ok, finalUrl };
+    initialUrl = new URL(rawUrl);
   } catch {
     return { ok: false, finalUrl: rawUrl };
+  }
+  if (
+    (initialUrl.protocol !== 'https:' && initialUrl.protocol !== 'http:') ||
+    isPrivateOrLoopbackHost(initialUrl.hostname)
+  ) {
+    return { ok: false, finalUrl: rawUrl };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  let currentUrl = initialUrl;
+
+  try {
+    for (let hop = 0; hop < 4; hop++) {
+      const useChinaHeaders = isAllowedProxyUrl(currentUrl.toString()).ok;
+      // Security: NEVER transmit user cookies over plaintext HTTP or across origins on redirect
+      const allowCookie =
+        Boolean(cookie) &&
+        currentUrl.protocol === 'https:' &&
+        currentUrl.origin === initialUrl.origin;
+
+      const res = await fetch(currentUrl.toString(), {
+        method: 'GET',
+        redirect: 'manual',
+        headers: {
+          ...(useChinaHeaders ? getChinaMainlandHeaders() : {}),
+          'User-Agent': UA,
+          Range: 'bytes=0-1024',
+          ...(referer ? { Referer: referer } : {}),
+          ...(allowCookie ? { Cookie: cookie } : {}),
+        },
+        signal: controller.signal,
+      });
+
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers.get('location');
+        void res.body?.cancel().catch(() => {});
+        if (!loc) return { ok: false, finalUrl: currentUrl.toString() };
+        let nextUrl: URL;
+        try {
+          nextUrl = new URL(loc, currentUrl);
+        } catch {
+          return { ok: false, finalUrl: currentUrl.toString() };
+        }
+        if (
+          (nextUrl.protocol !== 'https:' && nextUrl.protocol !== 'http:') ||
+          isPrivateOrLoopbackHost(nextUrl.hostname)
+        ) {
+          return { ok: false, finalUrl: currentUrl.toString() };
+        }
+        currentUrl = nextUrl;
+        continue;
+      }
+
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      const finalUrl = currentUrl.toString();
+      void res.body?.cancel().catch(() => {});
+      const isMediaContent =
+        contentType.includes('audio') ||
+        contentType.includes('video') ||
+        contentType.includes('octet-stream') ||
+        contentType.includes('mpegurl') ||
+        contentType === '';
+      const ok = res.ok && isMediaContent && !finalUrl.includes('/404');
+      return { ok, finalUrl };
+    }
+    return { ok: false, finalUrl: currentUrl.toString() };
+  } catch {
+    return { ok: false, finalUrl: currentUrl.toString() };
   } finally {
     clearTimeout(timer);
   }
@@ -2449,7 +2487,7 @@ export async function resolveTrackPlayback(
         const sip =
           vj.req_0?.data?.sip?.find((s) => s.startsWith('https://')) ||
           vj.req_0?.data?.sip?.[0] ||
-          'http://isure.stream.qqmusic.qq.com/';
+          'https://isure.stream.qqmusic.qq.com/';
         // Skip 30s VIP preview filenames (RS02 / O600 preview) when searching for full track
         const isPreview = /^RS02/i.test(info?.filename || '') || /\/RS02/i.test(purl);
         if (purl && !isPreview) {
