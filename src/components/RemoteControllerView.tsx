@@ -78,13 +78,21 @@ export function RemoteControllerView({ roomCode }: RemoteControllerViewProps) {
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 pb-10">
       <header className="sticky top-0 z-20 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-b border-slate-200 dark:border-slate-800 px-4 py-3">
         <div className="max-w-2xl mx-auto flex items-center justify-between gap-4">
-          <div className="min-w-0">
-            <h1 className="text-sm font-semibold truncate">
-              {state?.roomName || '音律直播台'} · 副屏遥控
-            </h1>
-            <p className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-              房间 {roomCode} · {sync.wsConnected ? '实时已同步' : '重连中'}
-            </p>
+          <div className="flex items-center gap-2.5 min-w-0">
+            <img
+              src="/app-icon.png"
+              alt="音律直播台"
+              referrerPolicy="no-referrer"
+              className="w-8 h-8 rounded-lg shadow-sm shrink-0 object-cover"
+            />
+            <div className="min-w-0">
+              <h1 className="text-sm font-semibold truncate">
+                {state?.roomName || '音律直播台'} · 副屏遥控
+              </h1>
+              <p className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                房间 {roomCode} · {sync.wsConnected ? '实时已同步' : '重连中'}
+              </p>
+            </div>
           </div>
           <a
             href={`/?room=${encodeURIComponent(roomCode)}`}

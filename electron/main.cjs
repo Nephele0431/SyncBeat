@@ -323,11 +323,22 @@ async function runDownloadHotUpdate() {
   return getPublicDesktopState();
 }
 
+function getAppIconPath() {
+  return path.join(__dirname, 'icon.png');
+}
+
 function createTrayIconImage() {
+  const iconPath = getAppIconPath();
+  if (fs.existsSync(iconPath)) {
+    const img = nativeImage.createFromPath(iconPath);
+    if (!img.isEmpty()) {
+      return img.resize({ width: 16, height: 16 });
+    }
+  }
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
-    <rect width="32" height="32" rx="8" fill="#e11d48"/>
-    <circle cx="16" cy="16" r="8" fill="none" stroke="#ffffff" stroke-width="2.5"/>
-    <circle cx="16" cy="16" r="2.5" fill="#ffffff"/>
+    <rect width="32" height="32" rx="8" fill="#3b4a7a"/>
+    <circle cx="16" cy="16" r="8" fill="none" stroke="#38bdf8" stroke-width="2.5"/>
+    <circle cx="16" cy="16" r="3" fill="#ffe066"/>
   </svg>`;
   const dataUrl = `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`;
   return nativeImage.createFromDataURL(dataUrl).resize({ width: 16, height: 16 });
@@ -598,6 +609,7 @@ async function bootDesktopApp() {
     minHeight: 680,
     frame: false,
     title: '音律直播台 · SyncBeat Live',
+    icon: fs.existsSync(getAppIconPath()) ? getAppIconPath() : undefined,
     backgroundColor: '#0f172a',
     alwaysOnTop: desktopPrefs.alwaysOnTop,
     webPreferences: {

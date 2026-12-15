@@ -1,4 +1,4 @@
-import { ArrowUpCircle, Copy, Disc3, Minus, Pin, Square, X } from 'lucide-react';
+import { ArrowUpCircle, Copy, Minus, Pin, Square, X } from 'lucide-react';
 import type { DesktopClientState } from '../hooks/useDesktopBridge';
 
 interface DesktopTitleBarProps {
@@ -29,7 +29,12 @@ export function DesktopTitleBar({
   return (
     <div className="h-9 px-3 bg-slate-100 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between select-none desktop-drag shrink-0">
       <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 min-w-0">
-        <Disc3 className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+        <img
+          src="/app-icon.png"
+          alt="音律直播台"
+          referrerPolicy="no-referrer"
+          className="w-4 h-4 rounded shrink-0 object-cover"
+        />
         <span className="font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
           音律直播台
         </span>

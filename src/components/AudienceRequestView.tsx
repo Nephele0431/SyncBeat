@@ -66,13 +66,21 @@ export function AudienceRequestView({ roomCode }: AudienceRequestViewProps) {
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 pb-12">
       <header className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 py-4">
         <div className="max-w-3xl mx-auto flex items-center justify-between gap-4">
-          <div className="min-w-0">
-            <h1 className="text-base font-semibold truncate">
-              {state?.roomName || `直播间 ${roomCode}`} · 观众自助点歌
-            </h1>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              支持网易云、QQ音乐、酷狗、B站音视频 · 房间号 {roomCode}
-            </p>
+          <div className="flex items-center gap-3 min-w-0">
+            <img
+              src="/app-icon.png"
+              alt="音律直播台"
+              referrerPolicy="no-referrer"
+              className="w-9 h-9 rounded-xl shadow-sm shrink-0 object-cover"
+            />
+            <div className="min-w-0">
+              <h1 className="text-base font-semibold truncate">
+                {state?.roomName || `直播间 ${roomCode}`} · 观众自助点歌
+              </h1>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                支持网易云、QQ音乐、酷狗、B站音视频 · 房间号 {roomCode}
+              </p>
+            </div>
           </div>
           <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
             队列 {state?.queue.length || 0}/{state?.rules.maxQueueSize || 40}

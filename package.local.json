@@ -43,6 +43,7 @@
       "!**/*.d.ts"
     ],
     "win": {
+      "icon": "electron/icon.ico",
       "target": [
         {
           "target": "nsis",
@@ -54,9 +55,13 @@
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
+      "installerIcon": "electron/icon.ico",
+      "uninstallerIcon": "electron/icon.ico",
+      "installerHeaderIcon": "electron/icon.ico",
       "artifactName": "SyncBeat-Live-Setup.exe"
     },
     "mac": {
+      "icon": "electron/icon.png",
       "category": "public.app-category.music",
       "target": [
         {

@@ -5,7 +5,6 @@ import {
   ArrowUpToLine,
   Check,
   Copy,
-  Disc3,
   ExternalLink,
   FilePlus2,
   FolderOpen,
@@ -390,9 +389,12 @@ export function StudioConsole({
       <aside className="hidden lg:flex lg:flex-col w-60 shrink-0 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
         <div className="h-16 px-5 flex items-center border-b border-slate-200 dark:border-slate-800">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-7 h-7 rounded-lg bg-rose-600 text-white flex items-center justify-center shrink-0">
-              <Disc3 className="w-4 h-4" />
-            </div>
+            <img
+              src="/app-icon.png"
+              alt="音律直播台"
+              referrerPolicy="no-referrer"
+              className="w-8 h-8 rounded-lg shadow-sm shrink-0 object-cover"
+            />
             <span className="text-base font-bold tracking-tight whitespace-nowrap truncate">
               音律直播台
             </span>
@@ -459,6 +461,12 @@ export function StudioConsole({
         {/* Clean 3-Zone Top Bar */}
         <header className="h-16 px-4 sm:px-6 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4 sticky top-0 z-20">
           <div className="flex items-center gap-2 text-sm min-w-0">
+            <img
+              src="/app-icon.png"
+              alt="音律直播台"
+              referrerPolicy="no-referrer"
+              className="w-6 h-6 rounded-md shadow-sm lg:hidden shrink-0 object-cover"
+            />
             <span className="font-semibold text-slate-900 dark:text-slate-100 lg:hidden whitespace-nowrap">
               音律直播台
             </span>
