@@ -1,7 +1,7 @@
 {
   "name": "syncbeat-live",
   "version": "1.0.0",
-  "description": "音律直播台 · SyncBeat Live — 独立桌面客户端，融合网易云、QQ音乐、酷狗音乐、B站音视频与Folia联动、账号登录、系统托盘后台播放、全局快捷键与OBS透明组件",
+  "description": "Vespertide — 独立桌面直播点歌客户端，融合网易云、QQ音乐、酷狗音乐、B站音视频与Folia联动、账号登录、系统托盘后台播放、全局快捷键与OBS透明组件",
   "main": "electron/main.cjs",
   "syncbeatUpdater": {
     "githubRepo": "",
@@ -20,7 +20,7 @@
   },
   "build": {
     "appId": "com.syncbeat.live",
-    "productName": "SyncBeatLive",
+    "productName": "Vespertide",
     "asar": true,
     "asarUnpack": [
       "skin-mods/**"
@@ -58,7 +58,7 @@
       "installerIcon": "electron/icon.ico",
       "uninstallerIcon": "electron/icon.ico",
       "installerHeaderIcon": "electron/icon.ico",
-      "artifactName": "SyncBeat-Live-Setup.exe"
+      "artifactName": "Vespertide-Setup.exe"
     },
     "mac": {
       "icon": "electron/icon.png",
@@ -69,7 +69,7 @@
           "arch": ["arm64", "x64"]
         }
       ],
-      "artifactName": "SyncBeat-Live-${arch}.dmg"
+      "artifactName": "Vespertide-${arch}.dmg"
     }
   }
 }

@@ -391,12 +391,12 @@ export function StudioConsole({
           <div className="flex items-center gap-2.5 min-w-0">
             <img
               src="/app-icon.png"
-              alt="音律直播台"
+              alt="Vespertide"
               referrerPolicy="no-referrer"
               className="w-8 h-8 rounded-lg shadow-sm shrink-0 object-cover"
             />
             <span className="text-base font-bold tracking-tight whitespace-nowrap truncate">
-              音律直播台
+              Vespertide
             </span>
           </div>
         </div>
@@ -463,12 +463,12 @@ export function StudioConsole({
           <div className="flex items-center gap-2 text-sm min-w-0">
             <img
               src="/app-icon.png"
-              alt="音律直播台"
+              alt="Vespertide"
               referrerPolicy="no-referrer"
               className="w-6 h-6 rounded-md shadow-sm lg:hidden shrink-0 object-cover"
             />
             <span className="font-semibold text-slate-900 dark:text-slate-100 lg:hidden whitespace-nowrap">
-              音律直播台
+              Vespertide
             </span>
             <span className="text-slate-300 dark:text-slate-700 lg:hidden">/</span>
             <span

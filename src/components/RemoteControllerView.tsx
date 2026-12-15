@@ -81,13 +81,13 @@ export function RemoteControllerView({ roomCode }: RemoteControllerViewProps) {
           <div className="flex items-center gap-2.5 min-w-0">
             <img
               src="/app-icon.png"
-              alt="音律直播台"
+              alt="Vespertide"
               referrerPolicy="no-referrer"
               className="w-8 h-8 rounded-lg shadow-sm shrink-0 object-cover"
             />
             <div className="min-w-0">
               <h1 className="text-sm font-semibold truncate">
-                {state?.roomName || '音律直播台'} · 副屏遥控
+                {state?.roomName || 'Vespertide'} · 副屏遥控
               </h1>
               <p className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
                 房间 {roomCode} · {sync.wsConnected ? '实时已同步' : '重连中'}

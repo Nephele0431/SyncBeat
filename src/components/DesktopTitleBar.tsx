@@ -31,12 +31,12 @@ export function DesktopTitleBar({
       <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 min-w-0">
         <img
           src="/app-icon.png"
-          alt="音律直播台"
+          alt="Vespertide"
           referrerPolicy="no-referrer"
           className="w-4 h-4 rounded shrink-0 object-cover"
         />
         <span className="font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
-          音律直播台
+          Vespertide
         </span>
         <span className="font-mono tabular-nums text-[11px] text-slate-400 whitespace-nowrap">
           v{upd.currentAppVersion}

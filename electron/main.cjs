@@ -348,7 +348,7 @@ function updateTrayMenu() {
   if (!tray) return;
   const menu = Menu.buildFromTemplate([
     {
-      label: '显示音律直播台',
+      label: '显示 Vespertide',
       click: () => {
         if (mainWindow) {
           mainWindow.show();
@@ -401,7 +401,7 @@ function updateTrayMenu() {
     },
     { type: 'separator' },
     {
-      label: '退出音律直播台',
+      label: '退出 Vespertide',
       click: () => {
         isQuitting = true;
         app.quit();
@@ -413,7 +413,7 @@ function updateTrayMenu() {
 
 function setupTray() {
   tray = new Tray(createTrayIconImage());
-  tray.setToolTip(`音律直播台 · SyncBeat Live v${activeRuntimeInfo.appVersion}`);
+  tray.setToolTip(`Vespertide v${activeRuntimeInfo.appVersion}`);
   tray.on('double-click', () => {
     if (mainWindow) {
       mainWindow.show();
@@ -608,7 +608,7 @@ async function bootDesktopApp() {
     minWidth: 1024,
     minHeight: 680,
     frame: false,
-    title: '音律直播台 · SyncBeat Live',
+    title: 'Vespertide',
     icon: fs.existsSync(getAppIconPath()) ? getAppIconPath() : undefined,
     backgroundColor: '#0f172a',
     alwaysOnTop: desktopPrefs.alwaysOnTop,

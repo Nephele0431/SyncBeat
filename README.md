@@ -1,4 +1,4 @@
-# 音律直播台 · SyncBeat Live
+# Vespertide
 
 > **集多音源播放、B 站实时弹幕点歌、OBS 透明皮肤 Mod 与跨设备遥控于一体的独立桌面直播点歌客户端。**
 
@@ -104,8 +104,8 @@ skin-mods/
 1. 将本仓库推送至 GitHub。
 2. 进入仓库 **Actions → Build Standalone Desktop Client**，点击 **Run workflow**（或推送 `v*` 版本标签自动发布 Release）。
 3. 构建完成后直接下载对应产物：
-   - **Windows 标准安装版**：`SyncBeat-Live-Setup.exe`（NSIS 向导安装，支持桌面快捷方式与轻量热更新）
-   - **macOS 磁盘镜像**：`SyncBeat-Live-arm64.dmg` / `SyncBeat-Live-x64.dmg`
+   - **Windows 标准安装版**：`Vespertide-Setup.exe`（NSIS 向导安装，支持桌面快捷方式与轻量热更新）
+   - **macOS 磁盘镜像**：`Vespertide-arm64.dmg` / `Vespertide-x64.dmg`
    - **轻量热更新包**：`syncbeat-app-bundle.zip` + `hot-update-manifest.json`（客户端内「检测更新」自动拉取）
 
 ### 方式二：本地一键打包

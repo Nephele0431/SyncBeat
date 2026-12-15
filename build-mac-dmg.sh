@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 echo "=================================================="
-echo "  音律直播台 · SyncBeat Live macOS 桌面端打包 (.dmg)"
+echo "  Vespertide macOS 桌面端打包 (.dmg)"
 echo "=================================================="
 
 if ! command -v node >/dev/null 2>&1; then

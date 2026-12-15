@@ -155,7 +155,7 @@ export function createSyncBeatApp(): SyncBeatAppBundle {
   // Room State & Auth Routes
   // ==========================================
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, service: 'SyncBeat Live' });
+    res.json({ ok: true, service: 'Vespertide' });
   });
 
   app.get('/api/skin-mods', (_req, res) => {
@@ -1088,7 +1088,7 @@ export function createSyncBeatApp(): SyncBeatAppBundle {
 export function printServerUrls(port: number): void {
   console.log('');
   console.log('==================================================');
-  console.log('  音律直播台 (SyncBeat Live) 已启动');
+  console.log('  Vespertide 已启动');
   console.log(`  本机访问:   http://localhost:${port}`);
   const nets = os.networkInterfaces();
   for (const addrs of Object.values(nets)) {

@@ -69,7 +69,7 @@ export function AudienceRequestView({ roomCode }: AudienceRequestViewProps) {
           <div className="flex items-center gap-3 min-w-0">
             <img
               src="/app-icon.png"
-              alt="音律直播台"
+              alt="Vespertide"
               referrerPolicy="no-referrer"
               className="w-9 h-9 rounded-xl shadow-sm shrink-0 object-cover"
             />

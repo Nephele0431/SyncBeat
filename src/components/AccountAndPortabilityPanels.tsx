@@ -1104,7 +1104,7 @@ export function PortabilityPanel({
       await onImportConfig(parsed);
       onNotify('配置快照导入成功，已同步至当前房间及所有已连接设备');
     } catch {
-      onNotify('配置文件格式无效，请选择 SyncBeat 导出的 JSON 文件');
+      onNotify('配置文件格式无效，请选择 Vespertide 导出的 JSON 文件');
     } finally {
       e.target.value = '';
     }

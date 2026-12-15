@@ -128,7 +128,7 @@ function main() {
   const minShellVersion = String(localPkg.syncbeatUpdater?.minShellVersion || '1.0.0');
   const releaseNotes =
     (process.env.SYNCBEAT_RELEASE_NOTES || '').trim() ||
-    `音律直播台 v${version} 轻量热更新包（含最新播控界面、内置服务与皮肤模板）`;
+    `Vespertide v${version} 轻量热更新包（含最新播控界面、内置服务与皮肤模板）`;
 
   const files = [];
   collectFiles(distDir, 'dist', files);

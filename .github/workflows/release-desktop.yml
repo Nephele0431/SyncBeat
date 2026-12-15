@@ -46,7 +46,7 @@ jobs:
       - name: Upload hot-update bundle artifact
         uses: actions/upload-artifact@v6
         with:
-          name: SyncBeat-Live-HotUpdate
+          name: Vespertide-HotUpdate
           path: |
             release-hot-update/syncbeat-app-bundle.zip
             release-hot-update/hot-update-manifest.json
@@ -69,11 +69,11 @@ jobs:
         include:
           - os: windows-latest
             build_cmd: npm run build:win
-            artifact_name: SyncBeat-Live-Windows
+            artifact_name: Vespertide-Windows
             artifact_paths: .desktop-build/release/*.exe
           - os: macos-latest
             build_cmd: npm run build:mac
-            artifact_name: SyncBeat-Live-macOS
+            artifact_name: Vespertide-macOS
             artifact_paths: .desktop-build/release/*.dmg
 
     steps:
