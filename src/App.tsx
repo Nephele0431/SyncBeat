@@ -118,6 +118,36 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
+  // When opening console without an explicit ?room= URL param and not already in a bound BL- room,
+  // automatically resume the last active authenticated/local room so restarting the app stays logged in.
+  useEffect(() => {
+    if (urlCtx.mode !== 'console') return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('room')) return;
+    if (urlCtx.roomCode.startsWith('BL-')) return;
+
+    let cancelled = false;
+    fetch('/api/rooms/last-active', { credentials: 'same-origin' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { roomCode?: string | null; authenticated?: boolean } | null) => {
+        if (cancelled || !data?.roomCode) return;
+        const nextCode = data.roomCode.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+        if (nextCode.length < 3 || nextCode === urlCtx.roomCode) return;
+        try {
+          if (nextCode !== 'STUDIO-01') {
+            window.localStorage.setItem(PRIVATE_ROOM_STORAGE_KEY, nextCode);
+          }
+        } catch {
+          // ignore storage errors
+        }
+        setUrlCtx((prev) => ({ ...prev, roomCode: nextCode }));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [urlCtx.mode, urlCtx.roomCode]);
+
   const handleSwitchRoom = (rawCode: string, nextHostToken?: string) => {
     const cleaned = rawCode.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
     if (cleaned.length < 3) return;

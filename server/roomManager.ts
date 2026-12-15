@@ -5,6 +5,7 @@ import type WebSocket from 'ws';
 import type {
   AccountProfile,
   ClientRole,
+  ConfigurableMediaSource,
   ConnectedDevice,
   DanmakuEventItem,
   GuardLevel,
@@ -17,6 +18,13 @@ import type {
 } from '../src/types.ts';
 import { GLOBAL_OVERLAY_LIMITS, clampInt } from '../src/utils/overlayLayout.ts';
 import { BilibiliLiveBridge } from './bilibiliLive.ts';
+import {
+  type PersistedRoomCredentials,
+  type PersistedVaultPayload,
+  hashSessionToken,
+  loadEncryptedVault,
+  saveEncryptedVault,
+} from './credentialVault.ts';
 import {
   DEFAULT_FOLIA_BASE_URL,
   checkFoliaStageConnection,
@@ -36,11 +44,13 @@ const DATA_DIR = process.env.SYNCBEAT_DATA_DIR
   : path.resolve(process.cwd(), 'data');
 const STORE_PATH = path.resolve(DATA_DIR, 'rooms.json');
 const IDENTITY_SALT_PATH = path.resolve(DATA_DIR, '.identity-salt');
+const HOST_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+const MAX_HOST_SESSIONS_PER_ROOM = 10;
 
 interface RoomSecrets {
   hostPasscodeHash?: string; // scrypt salt:hash
   identityCodeHash?: string; // scrypt salt:hash of Bilibili live identity code
-  hostTokens: Set<string>;
+  hostSessions: Map<string, number>; // sha256(token) -> expiresAt
   bilibiliCookie?: string;
   neteaseCookie?: string;
   qqmusicCookie?: string;
@@ -122,6 +132,29 @@ function defaultIdlePlaylist(): MediaTrack[] {
   ];
 }
 
+export const ALL_CONFIGURABLE_SOURCES: ConfigurableMediaSource[] = [
+  'netease',
+  'qqmusic',
+  'kugou',
+  'bilibili_video',
+  'bilibili_audio',
+  'folia',
+];
+
+const VALID_SOURCE_SET = new Set<string>(ALL_CONFIGURABLE_SOURCES);
+
+function sanitizeEnabledSources(raw: unknown): ConfigurableMediaSource[] {
+  if (!Array.isArray(raw)) return [...ALL_CONFIGURABLE_SOURCES];
+  const unique: ConfigurableMediaSource[] = [];
+  for (const item of raw) {
+    if (typeof item === 'string' && VALID_SOURCE_SET.has(item)) {
+      const s = item as ConfigurableMediaSource;
+      if (!unique.includes(s)) unique.push(s);
+    }
+  }
+  return unique.length > 0 ? unique : [...ALL_CONFIGURABLE_SOURCES];
+}
+
 export function createDefaultRules(): RequestRuleConfig {
   return {
     commandPrefix: '点歌',
@@ -129,6 +162,7 @@ export function createDefaultRules(): RequestRuleConfig {
     withdrawCommand: '撤回',
     pinCommand: '置顶',
     defaultSource: 'auto',
+    enabledSources: [...ALL_CONFIGURABLE_SOURCES],
     autoVipFallback: true,
     allowAudienceWebRequest: true,
     allowVideoRequests: true,
@@ -243,6 +277,7 @@ export function deriveIdentityRoomCode(normalizedIdentityCode: string): string {
 export class RoomManager {
   private rooms = new Map<string, ActiveRoom>();
   private persistTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastActiveRoomCode: string | null = null;
 
   constructor() {
     this.loadPersistedRooms();
@@ -250,13 +285,18 @@ export class RoomManager {
 
   private loadPersistedRooms(): void {
     try {
+      const vault = loadEncryptedVault(DATA_DIR);
+      if (vault.lastActiveRoomCode) {
+        this.lastActiveRoomCode = sanitizeRoomCode(vault.lastActiveRoomCode);
+      }
       if (!fs.existsSync(STORE_PATH)) return;
       const raw = fs.readFileSync(STORE_PATH, 'utf8');
       const parsed = JSON.parse(raw) as Record<string, PersistedRoomSnapshot>;
       for (const snap of Object.values(parsed)) {
         if (!snap?.roomCode) continue;
         const code = sanitizeRoomCode(snap.roomCode);
-        const room = this.createActiveRoom(code, snap.roomName || `直播间 ${code}`, snap);
+        const creds = vault.rooms[code];
+        const room = this.createActiveRoom(code, snap.roomName || `直播间 ${code}`, snap, creds);
         this.rooms.set(code, room);
       }
     } catch {
@@ -313,6 +353,47 @@ export class RoomManager {
       } catch {
         fs.writeFileSync(STORE_PATH, payload, 'utf8');
       }
+
+      // Persist sensitive cookies, profiles & hashed host sessions in AES-256-GCM vault
+      const now = Date.now();
+      const vaultRooms: Record<string, PersistedRoomCredentials> = {};
+      for (const [code, room] of this.rooms.entries()) {
+        const activeSessions = Array.from(room.secrets.hostSessions.entries())
+          .filter(([, exp]) => exp > now)
+          .slice(-MAX_HOST_SESSIONS_PER_ROOM)
+          .map(([tokenHash, expiresAt]) => ({ tokenHash, expiresAt }));
+
+        const hasAccounts =
+          Boolean(room.secrets.bilibiliCookie) ||
+          Boolean(room.secrets.neteaseCookie) ||
+          Boolean(room.secrets.qqmusicCookie) ||
+          Boolean(room.secrets.kugouCookie) ||
+          Boolean(room.secrets.foliaToken) ||
+          activeSessions.length > 0;
+
+        if (!hasAccounts) continue;
+
+        vaultRooms[code] = {
+          bilibiliCookie: room.secrets.bilibiliCookie,
+          neteaseCookie: room.secrets.neteaseCookie,
+          qqmusicCookie: room.secrets.qqmusicCookie,
+          kugouCookie: room.secrets.kugouCookie,
+          foliaToken: room.secrets.foliaToken,
+          accounts: {
+            bilibili: room.secrets.bilibiliCookie ? room.state.accounts.bilibili : undefined,
+            netease: room.secrets.neteaseCookie ? room.state.accounts.netease : undefined,
+            qqmusic: room.secrets.qqmusicCookie ? room.state.accounts.qqmusic : undefined,
+            kugou: room.secrets.kugouCookie ? room.state.accounts.kugou : undefined,
+          },
+          hostSessions: activeSessions,
+        };
+      }
+      const vaultPayload: PersistedVaultPayload = {
+        schemaVersion: 1,
+        lastActiveRoomCode: this.lastActiveRoomCode || undefined,
+        rooms: vaultRooms,
+      };
+      saveEncryptedVault(DATA_DIR, vaultPayload);
     } catch {
       // non-fatal on ephemeral container
     }
@@ -322,10 +403,37 @@ export class RoomManager {
     roomCode: string,
     roomName: string,
     snap?: PersistedRoomSnapshot,
+    creds?: PersistedRoomCredentials,
   ): ActiveRoom {
     const emptyAccount: AccountProfile = { loggedIn: false };
     const hasPersistedIdle = Boolean(snap && Array.isArray(snap.idlePlaylist));
     const idleList = hasPersistedIdle ? snap!.idlePlaylist : defaultIdlePlaylist();
+    const now = Date.now();
+
+    const restoredSessions = new Map<string, number>();
+    if (Array.isArray(creds?.hostSessions)) {
+      for (const entry of creds.hostSessions) {
+        if (
+          entry &&
+          typeof entry.tokenHash === 'string' &&
+          entry.tokenHash.length === 64 &&
+          typeof entry.expiresAt === 'number' &&
+          entry.expiresAt > now
+        ) {
+          restoredSessions.set(entry.tokenHash, entry.expiresAt);
+        }
+      }
+    }
+
+    const restoreAccount = (
+      cookie?: string,
+      profile?: AccountProfile,
+    ): AccountProfile => {
+      if (cookie && profile?.loggedIn) {
+        return { ...profile, loggedIn: true };
+      }
+      return { ...emptyAccount };
+    };
 
     const state: RoomState = {
       roomCode,
@@ -336,7 +444,7 @@ export class RoomManager {
         currentTrack: null,
         isPlaying: false,
         positionSec: 0,
-        updatedAt: Date.now(),
+        updatedAt: now,
         volume: 0.8,
         muted: false,
         preferVideoMode: false,
@@ -347,16 +455,16 @@ export class RoomManager {
       rules: snap?.rules ? { ...createDefaultRules(), ...snap.rules } : createDefaultRules(),
       overlay: snap?.overlay ? { ...createDefaultOverlay(), ...snap.overlay } : createDefaultOverlay(),
       accounts: {
-        bilibili: { ...emptyAccount },
-        netease: { ...emptyAccount },
-        qqmusic: { ...emptyAccount },
-        kugou: { ...emptyAccount },
+        bilibili: restoreAccount(creds?.bilibiliCookie, creds?.accounts?.bilibili),
+        netease: restoreAccount(creds?.neteaseCookie, creds?.accounts?.netease),
+        qqmusic: restoreAccount(creds?.qqmusicCookie, creds?.accounts?.qqmusic),
+        kugou: restoreAccount(creds?.kugouCookie, creds?.accounts?.kugou),
       },
       foliaBridge: {
         enabled: Boolean(snap?.foliaEnabled),
         connected: false,
         baseUrl: snap?.foliaBaseUrl || DEFAULT_FOLIA_BASE_URL,
-        hasToken: false,
+        hasToken: Boolean(creds?.foliaToken),
         syncPlaybackToFolia: Boolean(snap?.foliaSyncPlayback),
       },
       liveBridge: {
@@ -365,11 +473,11 @@ export class RoomManager {
       },
       danmakuLog: [
         {
-          id: `sys-${Date.now()}`,
+          id: `sys-${now}`,
           type: 'system',
           username: '系统',
           content: `房间 ${roomCode} 已就绪，支持网易云、QQ音乐、酷狗、B站与 Folia 多音源同步点歌`,
-          timestamp: Date.now(),
+          timestamp: now,
         },
       ],
       devices: [],
@@ -380,7 +488,12 @@ export class RoomManager {
       secrets: {
         hostPasscodeHash: snap?.hostPasscodeHash,
         identityCodeHash: snap?.identityCodeHash,
-        hostTokens: new Set<string>(),
+        hostSessions: restoredSessions,
+        bilibiliCookie: creds?.bilibiliCookie,
+        neteaseCookie: creds?.neteaseCookie,
+        qqmusicCookie: creds?.qqmusicCookie,
+        kugouCookie: creds?.kugouCookie,
+        foliaToken: creds?.foliaToken,
       },
       idleCustomized: Boolean(snap?.idleCustomized),
       clients: new Map(),
@@ -444,38 +557,96 @@ export class RoomManager {
     };
   }
 
-  isAuthorizedHost(rawCode: string, authHeader?: string): boolean {
+  private issueHostToken(room: ActiveRoom): string {
+    const token = crypto.randomBytes(24).toString('hex');
+    const now = Date.now();
+    for (const [h, exp] of room.secrets.hostSessions.entries()) {
+      if (exp <= now) room.secrets.hostSessions.delete(h);
+    }
+    room.secrets.hostSessions.set(hashSessionToken(token), now + HOST_SESSION_TTL_MS);
+    while (room.secrets.hostSessions.size > MAX_HOST_SESSIONS_PER_ROOM) {
+      const oldestKey = room.secrets.hostSessions.keys().next().value;
+      if (oldestKey) room.secrets.hostSessions.delete(oldestKey);
+      else break;
+    }
+    this.lastActiveRoomCode = room.state.roomCode;
+    return token;
+  }
+
+  getLastActiveRoomCode(): string | null {
+    if (this.lastActiveRoomCode && this.rooms.has(this.lastActiveRoomCode)) {
+      return this.lastActiveRoomCode;
+    }
+    return null;
+  }
+
+  isAuthorizedHost(rawCode: string, authHeader?: string, cookieToken?: string): boolean {
     const room = this.getOrCreateRoom(rawCode);
     // If room has no host passcode or identity lock configured yet, allow seamless console control
     if (!room.secrets.hostPasscodeHash && !room.secrets.identityCodeHash) return true;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) return false;
-    const token = authHeader.slice(7).trim();
-    return room.secrets.hostTokens.has(token);
+
+    const candidates: string[] = [];
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      const bearer = authHeader.slice(7).trim();
+      if (bearer) candidates.push(bearer);
+    }
+    if (cookieToken && cookieToken.trim()) {
+      candidates.push(cookieToken.trim());
+    }
+    if (candidates.length === 0) return false;
+
+    const now = Date.now();
+    for (const token of candidates) {
+      const tokenHash = hashSessionToken(token);
+      const expiresAt = room.secrets.hostSessions.get(tokenHash);
+      if (expiresAt && expiresAt > now) {
+        return true;
+      }
+      if (expiresAt && expiresAt <= now) {
+        room.secrets.hostSessions.delete(tokenHash);
+      }
+    }
+    return false;
+  }
+
+  revokeHostSession(rawCode: string, authHeader?: string, cookieToken?: string): void {
+    const code = sanitizeRoomCode(rawCode);
+    const room = this.rooms.get(code);
+    if (!room) return;
+    let changed = false;
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      const bearer = authHeader.slice(7).trim();
+      if (bearer && room.secrets.hostSessions.delete(hashSessionToken(bearer))) {
+        changed = true;
+      }
+    }
+    if (cookieToken && cookieToken.trim()) {
+      if (room.secrets.hostSessions.delete(hashSessionToken(cookieToken.trim()))) {
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.flushPersist();
+    }
   }
 
   setHostPasscode(rawCode: string, passcode: string): string {
     const room = this.getOrCreateRoom(rawCode);
     const cleaned = passcode.trim();
+    // Rotate sessions whenever host passcode is changed or cleared
+    room.secrets.hostSessions.clear();
     if (!cleaned) {
       room.secrets.hostPasscodeHash = undefined;
       room.state.hasHostPasscode = Boolean(room.secrets.identityCodeHash);
-      if (!room.secrets.identityCodeHash) {
-        room.secrets.hostTokens.clear();
-      }
-      this.schedulePersist();
+      const token = room.secrets.identityCodeHash ? this.issueHostToken(room) : '';
+      this.flushPersist();
       this.broadcastRoomState(room);
-      if (room.secrets.identityCodeHash) {
-        const token = crypto.randomBytes(24).toString('hex');
-        room.secrets.hostTokens.add(token);
-        return token;
-      }
-      return '';
+      return token;
     }
     room.secrets.hostPasscodeHash = hashPasscode(cleaned);
     room.state.hasHostPasscode = true;
-    const token = crypto.randomBytes(24).toString('hex');
-    room.secrets.hostTokens.add(token);
-    this.schedulePersist();
+    const token = this.issueHostToken(room);
+    this.flushPersist();
     this.broadcastRoomState(room);
     return token;
   }
@@ -483,8 +654,8 @@ export class RoomManager {
   verifyHostPasscode(rawCode: string, passcode: string): string | null {
     const room = this.getOrCreateRoom(rawCode);
     if (!room.secrets.hostPasscodeHash && !room.secrets.identityCodeHash) {
-      const token = crypto.randomBytes(24).toString('hex');
-      room.secrets.hostTokens.add(token);
+      const token = this.issueHostToken(room);
+      this.flushPersist();
       return token;
     }
     const matchedPasscode =
@@ -497,8 +668,8 @@ export class RoomManager {
     if (!matchedPasscode && !matchedIdentity) {
       return null;
     }
-    const token = crypto.randomBytes(24).toString('hex');
-    room.secrets.hostTokens.add(token);
+    const token = this.issueHostToken(room);
+    this.flushPersist();
     return token;
   }
 
@@ -506,6 +677,7 @@ export class RoomManager {
     rawIdentityCode: string,
     sourceRoomCode?: string,
     sourceAuthHeader?: string,
+    sourceCookieToken?: string,
   ): {
     roomCode: string;
     token: string;
@@ -528,10 +700,9 @@ export class RoomManager {
         existing.secrets.identityCodeHash = hashPasscode(normalized);
         existing.state.identityBound = true;
         existing.state.hasHostPasscode = true;
-        this.flushPersist();
       }
-      const token = crypto.randomBytes(24).toString('hex');
-      existing.secrets.hostTokens.add(token);
+      const token = this.issueHostToken(existing);
+      this.flushPersist();
       return {
         roomCode: derivedCode,
         token,
@@ -554,7 +725,7 @@ export class RoomManager {
         sourceRoom &&
         cleanSource !== derivedCode &&
         !sourceRoom.state.identityBound &&
-        this.isAuthorizedHost(cleanSource, sourceAuthHeader)
+        this.isAuthorizedHost(cleanSource, sourceAuthHeader, sourceCookieToken)
       ) {
         room.state.rules = { ...createDefaultRules(), ...sourceRoom.state.rules };
         room.state.overlay = { ...createDefaultOverlay(), ...sourceRoom.state.overlay };
@@ -599,8 +770,7 @@ export class RoomManager {
     }
 
     this.rooms.set(derivedCode, room);
-    const token = crypto.randomBytes(24).toString('hex');
-    room.secrets.hostTokens.add(token);
+    const token = this.issueHostToken(room);
     this.flushPersist();
 
     return {
@@ -682,6 +852,8 @@ export class RoomManager {
     const room = this.getOrCreateRoom(rawCode);
     room.secrets.bilibiliCookie = cookieString;
     room.state.accounts.bilibili = profile;
+    this.lastActiveRoomCode = room.state.roomCode;
+    this.flushPersist();
     this.pushDanmakuEvent(room, {
       id: `acc-${crypto.randomUUID()}`,
       type: 'system',
@@ -697,6 +869,7 @@ export class RoomManager {
     const room = this.getOrCreateRoom(rawCode);
     room.secrets.bilibiliCookie = undefined;
     room.state.accounts.bilibili = { loggedIn: false };
+    this.flushPersist();
     this.broadcastRoomState(room);
     return room.state;
   }
@@ -705,6 +878,8 @@ export class RoomManager {
     const room = this.getOrCreateRoom(rawCode);
     room.secrets.neteaseCookie = cookieString;
     room.state.accounts.netease = profile;
+    this.lastActiveRoomCode = room.state.roomCode;
+    this.flushPersist();
     this.pushDanmakuEvent(room, {
       id: `acc-${crypto.randomUUID()}`,
       type: 'system',
@@ -720,6 +895,7 @@ export class RoomManager {
     const room = this.getOrCreateRoom(rawCode);
     room.secrets.neteaseCookie = undefined;
     room.state.accounts.netease = { loggedIn: false };
+    this.flushPersist();
     this.broadcastRoomState(room);
     return room.state;
   }
@@ -728,6 +904,8 @@ export class RoomManager {
     const room = this.getOrCreateRoom(rawCode);
     room.secrets.qqmusicCookie = cookieString;
     room.state.accounts.qqmusic = profile;
+    this.lastActiveRoomCode = room.state.roomCode;
+    this.flushPersist();
     this.pushDanmakuEvent(room, {
       id: `acc-${crypto.randomUUID()}`,
       type: 'system',
@@ -743,6 +921,7 @@ export class RoomManager {
     const room = this.getOrCreateRoom(rawCode);
     room.secrets.qqmusicCookie = undefined;
     room.state.accounts.qqmusic = { loggedIn: false };
+    this.flushPersist();
     this.broadcastRoomState(room);
     return room.state;
   }
@@ -751,6 +930,8 @@ export class RoomManager {
     const room = this.getOrCreateRoom(rawCode);
     room.secrets.kugouCookie = cookieString;
     room.state.accounts.kugou = profile;
+    this.lastActiveRoomCode = room.state.roomCode;
+    this.flushPersist();
     this.pushDanmakuEvent(room, {
       id: `acc-${crypto.randomUUID()}`,
       type: 'system',
@@ -766,6 +947,7 @@ export class RoomManager {
     const room = this.getOrCreateRoom(rawCode);
     room.secrets.kugouCookie = undefined;
     room.state.accounts.kugou = { loggedIn: false };
+    this.flushPersist();
     this.broadcastRoomState(room);
     return room.state;
   }
@@ -818,7 +1000,7 @@ export class RoomManager {
       room.state.foliaBridge.statusMessage = 'Folia Stage 联动已停用';
     }
 
-    this.schedulePersist();
+    this.flushPersist();
     this.broadcastRoomState(room);
     return room.state;
   }
@@ -1248,9 +1430,26 @@ export class RoomManager {
     return room.state;
   }
 
+  getEnabledSources(rawCode: string): ConfigurableMediaSource[] {
+    const room = this.getOrCreateRoom(rawCode);
+    return sanitizeEnabledSources(room.state.rules.enabledSources);
+  }
+
   updateRules(rawCode: string, patch: Partial<RequestRuleConfig>): RoomState {
     const room = this.getOrCreateRoom(rawCode);
-    room.state.rules = { ...room.state.rules, ...patch };
+    const nextPatch: Partial<RequestRuleConfig> = { ...patch };
+    if (nextPatch.enabledSources !== undefined) {
+      nextPatch.enabledSources = sanitizeEnabledSources(nextPatch.enabledSources);
+    }
+    const merged: RequestRuleConfig = { ...room.state.rules, ...nextPatch };
+    merged.enabledSources = sanitizeEnabledSources(merged.enabledSources);
+    if (
+      merged.defaultSource !== 'auto' &&
+      !merged.enabledSources.includes(merged.defaultSource)
+    ) {
+      merged.defaultSource = 'auto';
+    }
+    room.state.rules = merged;
     this.schedulePersist();
     this.broadcastRoomState(room);
     return room.state;
@@ -1314,6 +1513,76 @@ export class RoomManager {
     this.flushPersist();
     this.broadcastRoomState(room);
     return room.state;
+  }
+
+  importIdleTracks(
+    rawCode: string,
+    items: SearchResultItem[],
+    mode: 'append' | 'replace' = 'append',
+  ): {
+    state: RoomState;
+    addedCount: number;
+    skippedDuplicates: number;
+    truncatedCount: number;
+  } {
+    const MAX_IDLE_TRACKS = 100;
+    const room = this.getOrCreateRoom(rawCode);
+    const baseList: MediaTrack[] = mode === 'replace' ? [] : [...room.state.idlePlaylist];
+    const seen = new Set<string>(baseList.map((t) => `${t.source}:${t.sourceId}`));
+
+    let addedCount = 0;
+    let skippedDuplicates = 0;
+    let truncatedCount = 0;
+    const now = Date.now();
+
+    for (let idx = 0; idx < items.length; idx++) {
+      const item = items[idx];
+      if (!item?.sourceId || !item?.title) continue;
+      const key = `${item.source}:${item.sourceId}`;
+      if (seen.has(key)) {
+        skippedDuplicates += 1;
+        continue;
+      }
+      if (baseList.length >= MAX_IDLE_TRACKS) {
+        truncatedCount += 1;
+        continue;
+      }
+      seen.add(key);
+      baseList.push({
+        id: `idle-${crypto.randomUUID()}`,
+        sourceId: String(item.sourceId),
+        extraId: item.extraId,
+        bvid: item.bvid,
+        cid: item.cid,
+        source: item.source,
+        mediaKind: item.mediaKind === 'video' ? 'video' : 'audio',
+        title: String(item.title).slice(0, 120),
+        artist: String(item.artist || '未知歌手').slice(0, 80),
+        album: item.album ? String(item.album).slice(0, 80) : undefined,
+        coverUrl: typeof item.coverUrl === 'string' ? item.coverUrl : '',
+        durationSec:
+          typeof item.durationSec === 'number' && Number.isFinite(item.durationSec)
+            ? Math.max(0, Math.round(item.durationSec))
+            : 0,
+        requesterName: '空闲歌单',
+        addedAt: now + idx,
+        isIdleTrack: true,
+        directUrl: item.directUrl,
+        embedUrl: item.embedUrl,
+      });
+      addedCount += 1;
+    }
+
+    room.state.idlePlaylist = baseList;
+    room.idleCustomized = true;
+    this.flushPersist();
+    this.broadcastRoomState(room);
+    return {
+      state: room.state,
+      addedCount,
+      skippedDuplicates,
+      truncatedCount,
+    };
   }
 
   removeIdleTrack(rawCode: string, trackId: string): RoomState {
@@ -1542,7 +1811,8 @@ export class RoomManager {
       }
 
       const authCtx = this.getProviderAuthContext(room.state.roomCode);
-      let results = await parseDirectInputOrSearch(query, preferredSource, authCtx);
+      const enabledSources = sanitizeEnabledSources(rules.enabledSources);
+      let results = await parseDirectInputOrSearch(query, preferredSource, authCtx, enabledSources);
       let fellBackToBiliSearch = false;
 
       if (
@@ -1552,7 +1822,9 @@ export class RoomManager {
         preferredSource !== 'bilibili_audio' &&
         preferredSource !== 'auto'
       ) {
-        const biliResults = await parseDirectInputOrSearch(query, 'bilibili_video', authCtx);
+        const biliResults = await parseDirectInputOrSearch(query, 'bilibili_video', authCtx, [
+          'bilibili_video',
+        ]);
         if (biliResults.length > 0) {
           results = biliResults;
           fellBackToBiliSearch = true;

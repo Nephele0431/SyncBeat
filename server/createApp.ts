@@ -14,6 +14,8 @@ import type {
 import {
   generateBiliQrLogin,
   generateNetEaseQrLogin,
+  getChinaMainlandHeaders,
+  importPlaylistFromUrl,
   isAllowedProxyUrl,
   parseDirectInputOrSearch,
   pollBiliQrLogin,
@@ -39,18 +41,114 @@ export interface SyncBeatAppBundle {
 
 export function createSyncBeatApp(): SyncBeatAppBundle {
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '1mb' }));
 
   const roomManager = new RoomManager();
   ensureUserSkinModsFolder();
 
+  const HOST_SESSION_COOKIE = 'syncbeat_host_sess';
+  const HOST_SESSION_MAX_AGE_SEC = 30 * 24 * 60 * 60; // 30 days
+
+  function isHttpsRequest(req: express.Request): boolean {
+    if (req.secure) return true;
+    const proto = String(req.headers['x-forwarded-proto'] || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    return proto === 'https';
+  }
+
+  function parseRawHostSessionCookie(cookieHeader?: string): { roomCode: string; token: string } | null {
+    if (!cookieHeader) return null;
+    for (const part of cookieHeader.split(';')) {
+      const idx = part.indexOf('=');
+      if (idx <= 0) continue;
+      const key = part.slice(0, idx).trim();
+      if (key !== HOST_SESSION_COOKIE) continue;
+      const val = part.slice(idx + 1).trim();
+      const dot = val.indexOf('.');
+      if (dot <= 0) return null;
+      const rawCode = val.slice(0, dot);
+      const token = val.slice(dot + 1);
+      if (!/^[A-Za-z0-9_-]{3,32}$/.test(rawCode) || !/^[a-fA-F0-9]{32,128}$/.test(token)) {
+        return null;
+      }
+      return { roomCode: sanitizeRoomCode(rawCode), token };
+    }
+    return null;
+  }
+
+  function getCookieTokenForRoom(cookieHeader: string | undefined, roomCode: string): string | undefined {
+    const parsed = parseRawHostSessionCookie(cookieHeader);
+    if (!parsed || parsed.roomCode !== sanitizeRoomCode(roomCode)) return undefined;
+    return parsed.token;
+  }
+
+  function setHostSessionCookie(
+    req: express.Request,
+    res: express.Response,
+    roomCode: string,
+    token: string,
+  ): void {
+    const cleanCode = sanitizeRoomCode(roomCode);
+    const base = `${HOST_SESSION_COOKIE}=${cleanCode}.${token}; Path=/; Max-Age=${HOST_SESSION_MAX_AGE_SEC}; HttpOnly`;
+    const cookie = isHttpsRequest(req)
+      ? `${base}; Secure; SameSite=None; Partitioned`
+      : `${base}; SameSite=Lax`;
+    res.setHeader('Set-Cookie', cookie);
+  }
+
+  function clearHostSessionCookie(req: express.Request, res: express.Response): void {
+    const base = `${HOST_SESSION_COOKIE}=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly`;
+    const cookie = isHttpsRequest(req)
+      ? `${base}; Secure; SameSite=None; Partitioned`
+      : `${base}; SameSite=Lax`;
+    res.setHeader('Set-Cookie', cookie);
+  }
+
+  function passesCookieCsrfCheck(req: express.Request): boolean {
+    const method = req.method.toUpperCase();
+    if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return true;
+    const xrw = String(req.headers['x-requested-with'] || '').trim();
+    if (xrw === 'SyncBeat-Client' || xrw === 'XMLHttpRequest') return true;
+    const origin = String(req.headers.origin || '').trim();
+    const expectedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    if (origin && expectedHost) {
+      try {
+        if (new URL(origin).host.toLowerCase() === expectedHost) return true;
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
+
   function requireHost(req: express.Request, res: express.Response): string | null {
     const code = sanitizeRoomCode(String(req.params.roomCode || 'STUDIO-01'));
-    if (!roomManager.isAuthorizedHost(code, req.headers.authorization)) {
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      if (roomManager.isAuthorizedHost(code, authHeader)) {
+        return code;
+      }
       res.status(401).json({ error: '房间已启用主控口令，请先验证主控口令' });
       return null;
     }
-    return code;
+
+    const cookieToken = getCookieTokenForRoom(req.headers.cookie, code);
+    if (roomManager.isAuthorizedHost(code, undefined, cookieToken)) {
+      if (cookieToken && !passesCookieCsrfCheck(req)) {
+        res.status(403).json({ error: '跨站请求校验未通过，请刷新页面后重试' });
+        return null;
+      }
+      return code;
+    }
+
+    res.status(401).json({ error: '房间已启用主控口令，请先验证主控口令' });
+    return null;
   }
 
   // ==========================================
@@ -114,16 +212,41 @@ export function createSyncBeatApp(): SyncBeatAppBundle {
     },
   );
 
+  app.get('/api/rooms/last-active', (req, res) => {
+    const parsedCookie = parseRawHostSessionCookie(req.headers.cookie);
+    if (
+      parsedCookie &&
+      roomManager.isAuthorizedHost(parsedCookie.roomCode, undefined, parsedCookie.token)
+    ) {
+      res.json({ roomCode: parsedCookie.roomCode, authenticated: true });
+      return;
+    }
+    const remoteIp = String(req.socket.remoteAddress || '');
+    const isLoopback =
+      remoteIp === '127.0.0.1' || remoteIp === '::1' || remoteIp === '::ffff:127.0.0.1';
+    if (isLoopback) {
+      const last = roomManager.getLastActiveRoomCode();
+      res.json({ roomCode: last, authenticated: false });
+      return;
+    }
+    res.json({ roomCode: null, authenticated: false });
+  });
+
   app.post('/api/rooms/identity/bind', (req, res) => {
     try {
       const identityCode = typeof req.body?.identityCode === 'string' ? req.body.identityCode : '';
       const currentRoomCode =
         typeof req.body?.currentRoomCode === 'string' ? req.body.currentRoomCode : undefined;
+      const sourceCookieToken = currentRoomCode
+        ? getCookieTokenForRoom(req.headers.cookie, currentRoomCode)
+        : undefined;
       const bound = roomManager.bindBilibiliIdentityCode(
         identityCode,
         currentRoomCode,
         req.headers.authorization,
+        sourceCookieToken,
       );
+      setHostSessionCookie(req, res, bound.roomCode, bound.token);
       res.json({
         ok: true,
         roomCode: bound.roomCode,
@@ -142,6 +265,9 @@ export function createSyncBeatApp(): SyncBeatAppBundle {
   app.get('/api/rooms/:roomCode', (req, res) => {
     const code = sanitizeRoomCode(req.params.roomCode);
     const state = roomManager.getRoomState(code);
+    const cookieToken = getCookieTokenForRoom(req.headers.cookie, code);
+    const authorized = roomManager.isAuthorizedHost(code, req.headers.authorization, cookieToken);
+    res.setHeader('X-SyncBeat-Host-Authorized', authorized ? '1' : '0');
     res.json(state);
   });
 
@@ -153,6 +279,7 @@ export function createSyncBeatApp(): SyncBeatAppBundle {
       res.status(401).json({ error: '身份码或主控口令不正确' });
       return;
     }
+    setHostSessionCookie(req, res, code, token);
     res.json({ ok: true, token });
   });
 
@@ -162,7 +289,24 @@ export function createSyncBeatApp(): SyncBeatAppBundle {
     const passcode = String(req.body?.passcode || '');
     const token = roomManager.setHostPasscode(code, passcode);
     const state = roomManager.getRoomState(code);
+    if (token) {
+      setHostSessionCookie(req, res, code, token);
+    } else {
+      clearHostSessionCookie(req, res);
+    }
     res.json({ ok: true, token, hasHostPasscode: state.hasHostPasscode });
+  });
+
+  app.post('/api/rooms/:roomCode/auth/logout', (req, res) => {
+    const code = sanitizeRoomCode(req.params.roomCode);
+    const cookieToken = getCookieTokenForRoom(req.headers.cookie, code);
+    if (cookieToken && !req.headers.authorization && !passesCookieCsrfCheck(req)) {
+      res.status(403).json({ error: '跨站请求校验未通过' });
+      return;
+    }
+    roomManager.revokeHostSession(code, req.headers.authorization, cookieToken);
+    clearHostSessionCookie(req, res);
+    res.json({ ok: true });
   });
 
   app.patch('/api/rooms/:roomCode/meta', (req, res) => {
@@ -195,7 +339,8 @@ export function createSyncBeatApp(): SyncBeatAppBundle {
     }
     try {
       const authCtx = roomManager.getProviderAuthContext(code);
-      const results = await parseDirectInputOrSearch(q, source, authCtx);
+      const enabledSources = roomManager.getEnabledSources(code);
+      const results = await parseDirectInputOrSearch(q, source, authCtx, enabledSources);
       res.json({ results });
     } catch (err) {
       res.status(502).json({
@@ -333,6 +478,43 @@ export function createSyncBeatApp(): SyncBeatAppBundle {
     const onlyIfDefault = Boolean(req.body?.onlyIfDefault);
     const state = roomManager.replaceIdlePlaylist(code, tracks, onlyIfDefault);
     res.json(state);
+  });
+
+  app.post('/api/rooms/:roomCode/idle/import-playlist', async (req, res) => {
+    const code = requireHost(req, res);
+    if (!code) return;
+    const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+    if (!rawUrl || rawUrl.length > 1000) {
+      res.status(400).json({ error: '请输入有效的歌单链接（长度不超过 1000 字符）' });
+      return;
+    }
+    const mode = req.body?.mode === 'replace' ? 'replace' : 'append';
+    const rawLimit = typeof req.body?.limit === 'number' ? req.body.limit : Number(req.body?.limit || 50);
+    const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(100, Math.round(rawLimit))) : 50;
+
+    try {
+      const authCtx = roomManager.getProviderAuthContext(code);
+      const imported = await importPlaylistFromUrl(rawUrl, authCtx, limit);
+      if (imported.tracks.length === 0) {
+        res.status(400).json({ error: '歌单内暂无可导入的有效曲目' });
+        return;
+      }
+      const outcome = roomManager.importIdleTracks(code, imported.tracks, mode);
+      res.json({
+        state: outcome.state,
+        playlistName: imported.playlistName,
+        platformLabel: imported.platformLabel,
+        totalCount: imported.totalCount,
+        fetchedCount: imported.tracks.length,
+        addedCount: outcome.addedCount,
+        skippedDuplicates: outcome.skippedDuplicates,
+        truncatedCount: outcome.truncatedCount,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : '歌单解析或导入失败',
+      });
+    }
   });
 
   app.post('/api/rooms/:roomCode/idle/:action', (req, res) => {
@@ -729,6 +911,7 @@ export function createSyncBeatApp(): SyncBeatAppBundle {
         check.url.toString(),
         {
           headers: {
+            ...getChinaMainlandHeaders(),
             'User-Agent':
               'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
             Referer: getUpstreamReferer(check.url.hostname),
@@ -773,6 +956,7 @@ export function createSyncBeatApp(): SyncBeatAppBundle {
     });
     try {
       const reqHeaders: Record<string, string> = {
+        ...getChinaMainlandHeaders(),
         'User-Agent':
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
         Referer: getUpstreamReferer(check.url.hostname),
@@ -863,6 +1047,7 @@ export function createSyncBeatApp(): SyncBeatAppBundle {
           ? roleRaw
           : 'console';
       const label = url.searchParams.get('label') || undefined;
+      const wsCookieToken = getCookieTokenForRoom(req.headers.cookie, roomCode);
 
       const clientId = roomManager.registerClient(roomCode, ws, role, label);
 
@@ -879,7 +1064,7 @@ export function createSyncBeatApp(): SyncBeatAppBundle {
           }
           if (msg.type === 'playback:progress' && typeof msg.payload?.positionSec === 'number') {
             const authHeader = msg.token ? `Bearer ${msg.token}` : undefined;
-            if (roomManager.isAuthorizedHost(roomCode, authHeader)) {
+            if (roomManager.isAuthorizedHost(roomCode, authHeader, wsCookieToken)) {
               void roomManager.updatePlayback(roomCode, {
                 positionSec: msg.payload.positionSec,
               });

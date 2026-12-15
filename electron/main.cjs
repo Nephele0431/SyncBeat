@@ -1,3 +1,4 @@
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const {
@@ -9,6 +10,7 @@ const {
   ipcMain,
   nativeImage,
   powerSaveBlocker,
+  safeStorage,
   shell,
 } = require('electron');
 const {
@@ -549,9 +551,32 @@ async function startEmbeddedServerWithRollback(preferredPort) {
   }
 }
 
+function ensureDesktopVaultKey() {
+  if (process.env.SYNCBEAT_VAULT_KEY) return;
+  try {
+    if (!safeStorage || !safeStorage.isEncryptionAvailable()) return;
+    const safeKeyPath = path.join(dataDir, '.vault-key.safe');
+    if (fs.existsSync(safeKeyPath)) {
+      const encryptedBuf = fs.readFileSync(safeKeyPath);
+      const decrypted = safeStorage.decryptString(encryptedBuf).trim();
+      if (decrypted.length >= 32) {
+        process.env.SYNCBEAT_VAULT_KEY = decrypted;
+        return;
+      }
+    }
+    const freshKey = crypto.randomBytes(32).toString('hex');
+    const encryptedBuf = safeStorage.encryptString(freshKey);
+    fs.writeFileSync(safeKeyPath, encryptedBuf, { mode: 0o600 });
+    process.env.SYNCBEAT_VAULT_KEY = freshKey;
+  } catch {
+    // Fall back to server-managed vault key if OS keychain is unavailable
+  }
+}
+
 async function bootDesktopApp() {
   loadDesktopPrefs();
   process.env.SYNCBEAT_DATA_DIR = dataDir;
+  ensureDesktopVaultKey();
 
   // Prevent OS from suspending background music/danmaku while gaming
   powerBlockerId = powerSaveBlocker.start('prevent-app-suspension');

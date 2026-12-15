@@ -63,10 +63,14 @@ export function useSkinMods() {
 
   const createTemplate = useCallback(
     async (roomCode: string, hostToken?: string, preferredName?: string): Promise<OverlaySkinMod> => {
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'SyncBeat-Client',
+      };
       if (hostToken) headers.Authorization = `Bearer ${hostToken}`;
       const res = await fetch(`/api/rooms/${encodeURIComponent(roomCode)}/skin-mods/create-template`, {
         method: 'POST',
+        credentials: 'same-origin',
         headers,
         body: JSON.stringify({ name: preferredName || '' }),
       });
@@ -87,10 +91,14 @@ export function useSkinMods() {
       if (file.size > 2 * 1024 * 1024) {
         throw new Error('皮肤压缩包超过 2MB 限制');
       }
-      const headers: Record<string, string> = { 'Content-Type': 'application/octet-stream' };
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/octet-stream',
+        'X-Requested-With': 'SyncBeat-Client',
+      };
       if (hostToken) headers.Authorization = `Bearer ${hostToken}`;
       const res = await fetch(`/api/rooms/${encodeURIComponent(roomCode)}/skin-mods/import-zip`, {
         method: 'POST',
+        credentials: 'same-origin',
         headers,
         body: file,
       });

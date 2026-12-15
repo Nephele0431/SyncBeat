@@ -5,6 +5,7 @@ import type {
   ConnectedDevice,
   DanmakuEventItem,
   GuardLevel,
+  IdlePlaylistImportResult,
   MediaTrack,
   OverlayConfig,
   PlaybackState,
@@ -82,13 +83,18 @@ export function useRoomSync(
   const apiFetch = useCallback(
     async <T,>(url: string, init?: RequestInit): Promise<T> => {
       const headers = new Headers(init?.headers || {});
+      headers.set('X-Requested-With', 'SyncBeat-Client');
       if (init?.body && !headers.has('Content-Type')) {
         headers.set('Content-Type', 'application/json');
       }
       if (hostTokenRef.current) {
         headers.set('Authorization', `Bearer ${hostTokenRef.current}`);
       }
-      const res = await fetch(url, { ...init, headers });
+      const res = await fetch(url, {
+        ...init,
+        credentials: 'same-origin',
+        headers,
+      });
       const data = await res.json().catch(() => ({}));
       if (res.status === 401) {
         setAuthRequired(true);
@@ -108,27 +114,43 @@ export function useRoomSync(
     setLoading(true);
     setAuthRequired(false);
 
-    // Fetch initial snapshot over HTTP immediately
-    fetch(`/api/rooms/${encodeURIComponent(roomCode)}`)
-      .then((r) => r.json())
-      .then((data: RoomState) => {
+    // Fetch initial snapshot over HTTP immediately (sends HttpOnly host session cookie automatically)
+    const initHeaders: Record<string, string> = {};
+    if (hostTokenRef.current) {
+      initHeaders.Authorization = `Bearer ${hostTokenRef.current}`;
+    }
+    fetch(`/api/rooms/${encodeURIComponent(roomCode)}`, {
+      credentials: 'same-origin',
+      headers: initHeaders,
+    })
+      .then(async (r) => {
+        const serverAuthorized = r.headers.get('X-SyncBeat-Host-Authorized') === '1';
+        const data = (await r.json()) as RoomState;
+        return { data, serverAuthorized };
+      })
+      .then(({ data, serverAuthorized }) => {
         if (disposed) return;
         setRoomState(data);
         setLoading(false);
-        if ((role === 'console' || role === 'remote') && data.hasHostPasscode && !hostTokenRef.current) {
+        const isHostUnlocked = Boolean(hostTokenRef.current || serverAuthorized);
+        if ((role === 'console' || role === 'remote') && data.hasHostPasscode && !isHostUnlocked) {
           setAuthRequired(true);
         }
 
         // If server restarted on an ephemeral container with default 3 tracks, restore locally remembered idle playlist
         if (role === 'console' && isUntouchedDefaultIdleList(data.idlePlaylist)) {
           const remembered = loadRememberedIdlePlaylist(roomCode);
-          if (remembered !== null && (!data.hasHostPasscode || hostTokenRef.current)) {
-            const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+          if (remembered !== null && (!data.hasHostPasscode || isHostUnlocked)) {
+            const headers: Record<string, string> = {
+              'Content-Type': 'application/json',
+              'X-Requested-With': 'SyncBeat-Client',
+            };
             if (hostTokenRef.current) {
               headers.Authorization = `Bearer ${hostTokenRef.current}`;
             }
             fetch(`/api/rooms/${encodeURIComponent(roomCode)}/idle`, {
               method: 'PUT',
+              credentials: 'same-origin',
               headers,
               body: JSON.stringify({ tracks: remembered, onlyIfDefault: true }),
             })
@@ -268,6 +290,16 @@ export function useRoomSync(
     },
     [apiFetch, roomCode],
   );
+
+  const logoutHost = useCallback(async () => {
+    await apiFetch<{ ok: boolean }>(
+      `/api/rooms/${encodeURIComponent(roomCode)}/auth/logout`,
+      { method: 'POST' },
+    );
+    hostTokenRef.current = '';
+    setHostToken('');
+    setAuthRequired(true);
+  }, [apiFetch, roomCode]);
 
   const bindIdentityCode = useCallback(
     async (identityCode: string) => {
@@ -467,6 +499,29 @@ export function useRoomSync(
       saveRememberedIdlePlaylist(roomCode, state.idlePlaylist);
       setRoomState(state);
       return state;
+    },
+    [apiFetch, roomCode],
+  );
+
+  const importIdlePlaylist = useCallback(
+    async (
+      url: string,
+      options?: { mode?: 'append' | 'replace'; limit?: number },
+    ): Promise<IdlePlaylistImportResult> => {
+      const result = await apiFetch<IdlePlaylistImportResult>(
+        `/api/rooms/${encodeURIComponent(roomCode)}/idle/import-playlist`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            url,
+            mode: options?.mode || 'append',
+            limit: options?.limit || 50,
+          }),
+        },
+      );
+      saveRememberedIdlePlaylist(roomCode, result.state.idlePlaylist);
+      setRoomState(result.state);
+      return result;
     },
     [apiFetch, roomCode],
   );
@@ -710,6 +765,7 @@ export function useRoomSync(
     hasHostToken: Boolean(hostToken),
     verifyPasscode,
     setPasscode,
+    logoutHost,
     bindIdentityCode,
     sendPlaybackProgress,
     searchTracks,
@@ -723,6 +779,7 @@ export function useRoomSync(
     addIdleTrack,
     removeIdleTrack,
     mutateIdlePlaylist,
+    importIdlePlaylist,
     connectBilibiliLive,
     disconnectBilibiliLive,
     sendTestDanmaku,

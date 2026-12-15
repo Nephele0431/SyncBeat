@@ -1,5 +1,5 @@
 import { CheckCircle2, Music2, Plus, Search } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useRoomSync } from '../hooks/useRoomSync';
 import type { SearchResultItem, SearchSourceFilter } from '../types';
 import { formatDuration, formatPlayCount, formatSourceLabel } from '../utils/format';
@@ -20,6 +20,13 @@ export function AudienceRequestView({ roomCode }: AudienceRequestViewProps) {
 
   const state = sync.roomState;
   const current = state?.playback.currentTrack;
+
+  useEffect(() => {
+    const enabled = state?.rules.enabledSources;
+    if (source !== 'auto' && enabled?.length && !enabled.includes(source)) {
+      setSource('auto');
+    }
+  }, [source, state?.rules.enabledSources]);
 
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -125,20 +132,27 @@ export function AudienceRequestView({ roomCode }: AudienceRequestViewProps) {
                     ['kugou', '酷狗'],
                     ['bilibili_video', 'B站 / BV号'],
                   ] as Array<[SearchSourceFilter, string]>
-                ).map(([key, label]) => (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => setSource(key)}
-                    className={`flex-1 min-w-[68px] py-1.5 px-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                      source === key
-                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
-                        : 'text-slate-600 dark:text-slate-400'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
+                )
+                  .filter(
+                    ([key]) =>
+                      key === 'auto' ||
+                      !state?.rules.enabledSources?.length ||
+                      state.rules.enabledSources.includes(key),
+                  )
+                  .map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setSource(key)}
+                      className={`flex-1 min-w-[68px] py-1.5 px-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                        source === key
+                          ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
               </div>
             </div>
           </div>
@@ -200,7 +214,11 @@ export function AudienceRequestView({ roomCode }: AudienceRequestViewProps) {
                       <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
                         {item.artist} · {formatSourceLabel(item.source)} · {formatDuration(item.durationSec)}
                         {item.playCount ? ` · ${formatPlayCount(item.playCount)}` : ''}
-                        {item.isVip ? ' · VIP（自动匹配B站源）' : ''}
+                        {item.isVip
+                          ? state?.rules.autoVipFallback === false
+                            ? ' · VIP（未启用B站替补）'
+                            : ' · VIP（自动匹配B站源）'
+                          : ''}
                       </p>
                     </div>
                   </div>

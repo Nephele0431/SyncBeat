@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   ArrowUpCircle,
   Check,
   Copy,
@@ -16,6 +17,7 @@ import {
   Radio,
   RefreshCw,
   RotateCcw,
+  Settings,
   ShieldCheck,
   Smartphone,
   Sparkles,
@@ -24,7 +26,12 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { DesktopClientState, DesktopUpdaterConfig } from '../hooks/useDesktopBridge';
-import type { PortableRoomConfig, RoomState } from '../types';
+import type {
+  ConfigurableMediaSource,
+  PortableRoomConfig,
+  RequestRuleConfig,
+  RoomState,
+} from '../types';
 import { buildModeUrl, formatTimeClock } from '../utils/format';
 import { CoverArt } from './CoverArt';
 
@@ -56,8 +63,22 @@ interface AccountsPanelProps {
     syncPlaybackToFolia?: boolean;
   }) => Promise<unknown>;
   onTestFolia: () => Promise<unknown>;
+  onUpdateRules: (patch: Partial<RequestRuleConfig>) => Promise<unknown>;
   onNotify: (msg: string) => void;
 }
+
+const SOURCE_OPTIONS: Array<{
+  id: ConfigurableMediaSource;
+  label: string;
+  desc: string;
+}> = [
+  { id: 'netease', label: '网易云音乐', desc: '免登录检索 / VIP 凭证解锁' },
+  { id: 'qqmusic', label: 'QQ 音乐', desc: '免登录检索 / 绿钻 Cookie 解锁' },
+  { id: 'kugou', label: '酷狗音乐', desc: '免登录检索 / 酷狗 Cookie 解锁' },
+  { id: 'bilibili_video', label: 'B站视频 / BV', desc: 'BV/av 视频与纯音频提取' },
+  { id: 'bilibili_audio', label: 'B站音频区', desc: 'au 音频号直连解析' },
+  { id: 'folia', label: 'Folia 舞台曲库', desc: '本机 Folia Stage 本地联动' },
+];
 
 export function AccountsPanel({
   roomState,
@@ -75,8 +96,10 @@ export function AccountsPanel({
   onLogoutKugou,
   onSaveFoliaConfig,
   onTestFolia,
+  onUpdateRules,
   onNotify,
 }: AccountsPanelProps) {
+  const [sourceSettingsOpen, setSourceSettingsOpen] = useState(false);
   const [qrState, setQrState] = useState<{
     qrcodeKey: string;
     qrDataUrl: string;
@@ -294,19 +317,183 @@ export function AccountsPanel({
 
   const { bilibili, netease, qqmusic, kugou } = roomState.accounts;
   const folia = roomState.foliaBridge;
+  const enabledSources: ConfigurableMediaSource[] =
+    roomState.rules.enabledSources && roomState.rules.enabledSources.length > 0
+      ? roomState.rules.enabledSources
+      : SOURCE_OPTIONS.map((s) => s.id);
+  const biliFallbackEnabled = Boolean(roomState.rules.autoVipFallback);
+
+  const handleToggleSource = (sourceId: ConfigurableMediaSource) => {
+    const exists = enabledSources.includes(sourceId);
+    if (exists && enabledSources.length <= 1) {
+      onNotify('至少需要保留一个启用的点歌音源');
+      return;
+    }
+    const next = exists
+      ? enabledSources.filter((s) => s !== sourceId)
+      : [...enabledSources, sourceId];
+    void onUpdateRules({ enabledSources: next }).catch((err) =>
+      onNotify(err instanceof Error ? err.message : '更新音源配置失败'),
+    );
+  };
+
+  const handleEnableAllSources = () => {
+    void onUpdateRules({ enabledSources: SOURCE_OPTIONS.map((s) => s.id) })
+      .then(() => onNotify('已启用全部音源'))
+      .catch((err) => onNotify(err instanceof Error ? err.message : '更新音源配置失败'));
+  };
+
+  const handleToggleBiliFallback = (checked: boolean) => {
+    void onUpdateRules({ autoVipFallback: checked })
+      .then(() => {
+        if (!checked) {
+          onNotify('已关闭 B站替补音源：部分 VIP / 版权受限曲目可能出现无可用音源的问题');
+        } else {
+          onNotify('已开启 B站替补音源自动匹配');
+        }
+      })
+      .catch((err) => onNotify(err instanceof Error ? err.message : '更新替补音源开关失败'));
+  };
 
   return (
     <div className="space-y-6">
-      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 flex items-start gap-3">
-        <ShieldCheck className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
-        <div className="text-sm text-slate-600 dark:text-slate-300 space-y-1">
-          <p className="font-medium text-slate-900 dark:text-slate-100">
-            多音源可选登录与本地联动：免登录即搜即播，绑定账号或联动 Folia 进一步解锁曲库
-          </p>
-          <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-            支持零登录直连搜索网易云、QQ音乐、酷狗与 B站，VIP 曲目自动匹配 B站替补音源；可选绑定各平台凭证或接入本机 Folia Stage API。所有凭证与令牌仅驻留于服务端内存中，绝不下发至观众端或写入导出文件。
-          </p>
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+          <div className="flex items-start gap-3 min-w-0">
+            <ShieldCheck className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+            <div className="text-sm text-slate-600 dark:text-slate-300 space-y-1 min-w-0">
+              <p className="font-medium text-slate-900 dark:text-slate-100">
+                多音源可选登录与本地联动：免登录即搜即播，绑定账号或联动 Folia 进一步解锁曲库
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                支持零登录直连搜索网易云、QQ音乐、酷狗与 B站，VIP 曲目自动匹配 B站替补音源；可选绑定各平台凭证或接入本机 Folia Stage API。所有已登录账号凭证与令牌均经本机加密保存（桌面端由系统密钥环保护），重启软件自动恢复登录状态，绝不下发至观众端或写入导出文件。
+              </p>
+              <div className="pt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
+                <span>
+                  当前已启用音源：
+                  <span className="font-mono tabular-nums font-medium text-slate-800 dark:text-slate-200">
+                    {enabledSources.length} / {SOURCE_OPTIONS.length}
+                  </span>
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  B站替补音源：
+                  <span
+                    className={
+                      biliFallbackEnabled
+                        ? 'text-emerald-600 dark:text-emerald-400 font-medium'
+                        : 'text-amber-600 dark:text-amber-400 font-medium'
+                    }
+                  >
+                    {biliFallbackEnabled ? '已开启' : '未勾选'}
+                  </span>
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setSourceSettingsOpen((v) => !v)}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 self-start ${
+              sourceSettingsOpen
+                ? 'border-rose-600 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300'
+                : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+            }`}
+          >
+            <Settings className="w-3.5 h-3.5" />
+            {sourceSettingsOpen ? '收起音源设置' : '音源设置'}
+          </button>
         </div>
+
+        {/* Warning strip shown whenever Bilibili fallback is unchecked */}
+        {!biliFallbackEnabled && (
+          <div className="rounded-lg border border-amber-300 dark:border-amber-800/80 bg-amber-50/90 dark:bg-amber-950/35 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-amber-800 dark:text-amber-200">
+            <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+            <span>
+              提醒：当前未勾选「B站替补音源」，当网易云、QQ音乐、酷狗等音源遇到 VIP、版权或地区限制时，可能会出现无可用音源而无法播放的问题。
+            </span>
+          </div>
+        )}
+
+        {/* Expandable Source Selection & Fallback Settings */}
+        {sourceSettingsOpen && (
+          <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  可选启用音源（同步生效于搜索、弹幕点歌与观众点歌页）
+                </h4>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  仅勾选你希望开放的平台，未勾选的音源不会参与智能聚合与检索（至少保留 1 个）
+                </p>
+              </div>
+              {enabledSources.length < SOURCE_OPTIONS.length && (
+                <button
+                  type="button"
+                  onClick={handleEnableAllSources}
+                  className="text-xs font-medium text-rose-600 dark:text-rose-400 hover:underline whitespace-nowrap"
+                >
+                  全部启用
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {SOURCE_OPTIONS.map((opt) => {
+                const checked = enabledSources.includes(opt.id);
+                return (
+                  <label
+                    key={opt.id}
+                    className={`flex items-start gap-2.5 p-3 rounded-lg border cursor-pointer transition-colors ${
+                      checked
+                        ? 'border-rose-500/60 bg-rose-50/40 dark:bg-rose-950/20'
+                        : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50 opacity-75 hover:opacity-100'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => handleToggleSource(opt.id)}
+                      className="accent-rose-600 mt-0.5 shrink-0"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-slate-900 dark:text-slate-100">
+                        {opt.label}
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                        {opt.desc}
+                      </div>
+                    </div>
+                  </label>
+                );
+              })}
+            </div>
+
+            <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5 space-y-2">
+              <label className="flex items-start gap-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={biliFallbackEnabled}
+                  onChange={(e) => handleToggleBiliFallback(e.target.checked)}
+                  className="accent-rose-600 mt-0.5 shrink-0"
+                />
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-slate-900 dark:text-slate-100">
+                    启用 B站替补音源（推荐保持勾选）
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+                    当网易云、QQ音乐、酷狗、Folia 等音源不可用或受 VIP/版权/地区限制时，自动检索并切换至 B站匹配音源。
+                    <span className="text-amber-700 dark:text-amber-300 font-medium">
+                      {' '}
+                      注意：当不勾选 B站替补音源时，可能会出现无可用音源的问题。
+                    </span>
+                  </p>
+                </div>
+              </label>
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -806,6 +993,7 @@ interface PortabilityPanelProps {
   onSetGlobalHotkeys: (enabled: boolean) => Promise<void>;
   onOpenDataFolder: () => Promise<boolean> | undefined;
   onSetPasscode: (passcode: string) => Promise<unknown>;
+  onLogoutHost?: () => Promise<void>;
   onBindIdentityCode: (identityCode: string) => Promise<{
     roomCode: string;
     token: string;
@@ -826,6 +1014,7 @@ export function PortabilityPanel({
   onSetGlobalHotkeys,
   onOpenDataFolder,
   onSetPasscode,
+  onLogoutHost,
   onBindIdentityCode,
   onExportConfig,
   onImportConfig,
@@ -1163,16 +1352,31 @@ export function PortabilityPanel({
         </section>
 
         <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
-          <div className="flex items-center gap-2">
-            <KeyRound className="w-4 h-4 text-slate-500" />
-            <h3 className="text-sm font-semibold">
-              主控口令保护（{roomState.hasHostPasscode ? '已开启' : '未设置'}）
-            </h3>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <KeyRound className="w-4 h-4 text-slate-500" />
+              <h3 className="text-sm font-semibold">
+                主控口令保护（{roomState.hasHostPasscode ? '已开启' : '未设置'}）
+              </h3>
+            </div>
+            {roomState.hasHostPasscode && onLogoutHost && (
+              <button
+                type="button"
+                onClick={() =>
+                  void onLogoutHost()
+                    .then(() => onNotify('已锁定本机主控会话，下次操作需重新验证口令'))
+                    .catch((err) => onNotify(err instanceof Error ? err.message : '锁定会话失败'))
+                }
+                className="text-[11px] text-slate-500 hover:text-rose-600 dark:text-slate-400 dark:hover:text-rose-400 transition-colors whitespace-nowrap"
+              >
+                立即锁定本机
+              </button>
+            )}
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400">
             {roomState.identityBound
-              ? '已默认使用你的 B站身份码保护主控权限；也可额外设置独立主控口令供副屏快捷解锁，观众页不受影响。'
-              : '开启后，只有输入口令的主控台/副屏可切歌或修改规则，观众页不受影响。留空提交可解除。'}
+              ? '已默认使用你的 B站身份码保护主控权限；本机验证后会自动保持 30 天免重复登录，也可设置独立主控口令供副屏快捷解锁。'
+              : '开启后，只有输入口令的主控台/副屏可切歌或修改规则（本机验证后自动保持 30 天免重复登录），观众页不受影响。留空提交可解除。'}
           </p>
           <form onSubmit={handleSavePasscode} className="flex gap-2">
             <input

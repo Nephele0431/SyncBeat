@@ -7,14 +7,15 @@ export type MediaSource =
   | 'folia'
   | 'direct';
 
-export type SearchSourceFilter =
-  | 'auto'
+export type ConfigurableMediaSource =
   | 'netease'
   | 'qqmusic'
   | 'kugou'
   | 'bilibili_video'
   | 'bilibili_audio'
   | 'folia';
+
+export type SearchSourceFilter = 'auto' | ConfigurableMediaSource;
 
 export type MediaKind = 'audio' | 'video';
 
@@ -144,6 +145,7 @@ export interface RequestRuleConfig {
   withdrawCommand: string; // e.g. "撤回"
   pinCommand: string; // e.g. "置顶"
   defaultSource: SearchSourceFilter;
+  enabledSources: ConfigurableMediaSource[];
   autoVipFallback: boolean; // Automatically match Bilibili rendition if VIP restricted
   allowAudienceWebRequest: boolean;
   allowVideoRequests: boolean;
@@ -259,6 +261,17 @@ export interface PortableRoomConfig {
   idlePlaylist: MediaTrack[];
 }
 
+export interface IdlePlaylistImportResult {
+  state: RoomState;
+  playlistName: string;
+  platformLabel: string;
+  totalCount: number;
+  fetchedCount: number;
+  addedCount: number;
+  skippedDuplicates: number;
+  truncatedCount: number;
+}
+
 export interface WsServerMessage {
   type:
     | 'room:state'
@@ -269,3 +282,4 @@ export interface WsServerMessage {
     | 'toast';
   payload: unknown;
 }
+

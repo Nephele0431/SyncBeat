@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import QRCode from 'qrcode';
 import type {
   AccountProfile,
+  ConfigurableMediaSource,
   MediaSource,
   MediaTrack,
   SearchResultItem,
@@ -11,6 +12,23 @@ import { searchFoliaStage, triggerFoliaStagePlay } from './foliaBridge.ts';
 
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+
+const MAINLAND_CHINA_IPS = [
+  '218.75.111.114',
+  '111.206.176.1',
+  '112.12.12.12',
+  '119.29.29.29',
+  '223.5.5.5',
+  '211.161.244.70',
+] as const;
+
+export function getChinaMainlandHeaders(): Record<string, string> {
+  const ip = MAINLAND_CHINA_IPS[Math.floor(Math.random() * MAINLAND_CHINA_IPS.length)];
+  return {
+    'X-Real-IP': ip,
+    'X-Forwarded-For': ip,
+  };
+}
 
 const ALLOWED_MEDIA_HOST_SUFFIXES = [
   '.bilivideo.com',
@@ -135,7 +153,11 @@ export async function getBiliBuvidCookie(): Promise<string> {
   }
   try {
     const res = await fetch('https://api.bilibili.com/x/frontend/finger/spi', {
-      headers: { 'User-Agent': UA, Referer: 'https://www.bilibili.com/' },
+      headers: {
+        ...getChinaMainlandHeaders(),
+        'User-Agent': UA,
+        Referer: 'https://www.bilibili.com/',
+      },
       signal: AbortSignal.timeout(5000),
     });
     if (res.ok) {
@@ -154,6 +176,7 @@ export async function getBiliBuvidCookie(): Promise<string> {
 
 function buildBiliHeaders(biliCookie?: string): Record<string, string> {
   return {
+    ...getChinaMainlandHeaders(),
     'User-Agent': UA,
     Referer: 'https://www.bilibili.com/',
     Origin: 'https://www.bilibili.com',
@@ -235,6 +258,7 @@ async function resolveNetEaseAuthenticatedUrl(
         const res = await fetch(`${host}/eapi/song/enhance/player/url/v1`, {
           method: 'POST',
           headers: {
+            ...getChinaMainlandHeaders(),
             'User-Agent': UA,
             Referer: 'https://music.163.com/',
             'Content-Type': 'application/x-www-form-urlencoded',
@@ -284,6 +308,7 @@ async function resolveNetEaseAuthenticatedUrl(
     const res = await fetch('https://music.163.com/api/song/enhance/player/url', {
       method: 'POST',
       headers: {
+        ...getChinaMainlandHeaders(),
         'User-Agent': UA,
         Referer: 'https://music.163.com/',
         'Content-Type': 'application/x-www-form-urlencoded',
@@ -337,6 +362,7 @@ export async function searchNetEase(keyword: string, limit = 10, neteaseCookie?:
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: {
+          ...getChinaMainlandHeaders(),
           'User-Agent': UA,
           Referer: 'https://music.163.com/',
           'Content-Type': 'application/x-www-form-urlencoded',
@@ -390,40 +416,90 @@ export async function searchNetEase(keyword: string, limit = 10, neteaseCookie?:
 export async function getNetEaseSongById(songId: string, neteaseCookie?: string): Promise<SearchResultItem | null> {
   const cleanId = songId.replace(/\D/g, '');
   if (!cleanId) return null;
+  const cookieHeader = buildNetEaseCookieHeader(neteaseCookie);
   try {
     const res = await fetch(
       `https://music.163.com/api/song/detail/?id=${cleanId}&ids=[${cleanId}]`,
       {
         headers: {
+          ...getChinaMainlandHeaders(),
           'User-Agent': UA,
           Referer: 'https://music.163.com/',
-          Cookie: buildNetEaseCookieHeader(neteaseCookie),
+          Cookie: cookieHeader,
         },
         signal: AbortSignal.timeout(7000),
       },
     );
-    if (!res.ok) return null;
+    if (res.ok) {
+      const data = (await res.json()) as {
+        songs?: Array<{
+          id: number;
+          name: string;
+          duration?: number;
+          fee?: number;
+          artists?: Array<{ name: string }>;
+          album?: { name?: string; picUrl?: string };
+        }>;
+      };
+      const s = data.songs?.[0];
+      if (s?.name) {
+        return {
+          sourceId: String(s.id),
+          source: 'netease',
+          mediaKind: 'audio',
+          title: s.name,
+          artist: (s.artists || []).map((a) => a.name).join(' / ') || '未知歌手',
+          album: s.album?.name,
+          coverUrl: normalizeCoverUrl(s.album?.picUrl),
+          durationSec: Math.round((s.duration || 0) / 1000),
+          isVip: s.fee === 1 || s.fee === 4,
+        };
+      }
+    } else {
+      void res.body?.cancel().catch(() => {});
+    }
+  } catch {
+    // try v3 detail fallback
+  }
+
+  try {
+    const res = await fetch('https://music.163.com/api/v3/song/detail', {
+      method: 'POST',
+      headers: {
+        ...getChinaMainlandHeaders(),
+        'User-Agent': UA,
+        Referer: 'https://music.163.com/',
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Cookie: cookieHeader,
+      },
+      body: `c=${encodeURIComponent(JSON.stringify([{ id: Number(cleanId) }]))}`,
+      signal: AbortSignal.timeout(7000),
+    });
+    if (!res.ok) {
+      void res.body?.cancel().catch(() => {});
+      return null;
+    }
     const data = (await res.json()) as {
       songs?: Array<{
         id: number;
         name: string;
-        duration?: number;
+        dt?: number;
         fee?: number;
-        artists?: Array<{ name: string }>;
-        album?: { name?: string; picUrl?: string };
+        ar?: Array<{ name: string }>;
+        al?: { name?: string; picUrl?: string };
       }>;
     };
     const s = data.songs?.[0];
-    if (!s) return null;
+    if (!s?.name) return null;
     return {
       sourceId: String(s.id),
       source: 'netease',
       mediaKind: 'audio',
       title: s.name,
-      artist: (s.artists || []).map((a) => a.name).join(' / ') || '未知歌手',
-      album: s.album?.name,
-      coverUrl: normalizeCoverUrl(s.album?.picUrl),
-      durationSec: Math.round((s.duration || 0) / 1000),
+      artist: (s.ar || []).map((a) => a.name).join(' / ') || '未知歌手',
+      album: s.al?.name,
+      coverUrl: normalizeCoverUrl(s.al?.picUrl),
+      durationSec: Math.round((s.dt || 0) / 1000),
       isVip: s.fee === 1 || s.fee === 4,
     };
   } catch {
@@ -639,17 +715,19 @@ function buildQqAlbumCover(albumMid?: string): string {
 }
 
 export async function getQQMusicSongByMid(
-  songmid: string,
+  songmidOrId: string,
   qqCookie?: string,
 ): Promise<SearchResultItem | null> {
-  const cleanMid = songmid.trim();
-  if (!/^[a-zA-Z0-9]+$/.test(cleanMid)) return null;
+  const cleanRef = songmidOrId.trim();
+  if (!/^[a-zA-Z0-9]+$/.test(cleanRef)) return null;
+  const isNumericId = /^\d+$/.test(cleanRef);
   const uin = extractQqUinFromCookie(qqCookie);
   const authst = extractQqAuthKeyFromCookie(qqCookie);
   try {
     const res = await fetch('https://u.y.qq.com/cgi-bin/musicu.fcg', {
       method: 'POST',
       headers: {
+        ...getChinaMainlandHeaders(),
         'User-Agent': UA,
         Referer: 'https://y.qq.com/',
         Origin: 'https://y.qq.com',
@@ -667,30 +745,80 @@ export async function getQQMusicSongByMid(
         songinfo: {
           method: 'get_song_detail_yqq',
           module: 'music.pf_song_detail_svr',
-          param: { song_mid: cleanMid },
+          param: isNumericId ? { song_id: Number(cleanRef) } : { song_mid: cleanRef },
         },
       }),
       signal: AbortSignal.timeout(6000),
     });
+    if (res.ok) {
+      const json = (await res.json()) as {
+        songinfo?: {
+          data?: {
+            track_info?: {
+              mid?: string;
+              name?: string;
+              interval?: number;
+              pay?: { pay_play?: number };
+              singer?: Array<{ name?: string }>;
+              album?: { mid?: string; name?: string };
+            };
+          };
+        };
+      };
+      const info = json.songinfo?.data?.track_info;
+      if (info?.mid && info.name) {
+        return {
+          sourceId: info.mid,
+          extraId: info.album?.mid || undefined,
+          source: 'qqmusic',
+          mediaKind: 'audio',
+          title: info.name,
+          artist: (info.singer || []).map((s) => s.name).filter(Boolean).join(' / ') || 'QQ音乐歌手',
+          album: info.album?.name || '',
+          coverUrl: buildQqAlbumCover(info.album?.mid),
+          durationSec: Math.max(0, Math.round(info.interval || 0)),
+          isVip: info.pay?.pay_play === 1,
+        };
+      }
+    } else {
+      void res.body?.cancel().catch(() => {});
+    }
+  } catch {
+    // fall through to fcg_play_single_song.fcg
+  }
+
+  // Fallback for numeric songid or legacy songmid pages
+  try {
+    const param = isNumericId
+      ? `songid=${encodeURIComponent(cleanRef)}`
+      : `songmid=${encodeURIComponent(cleanRef)}`;
+    const res = await fetch(
+      `https://c.y.qq.com/v8/fcg-bin/fcg_play_single_song.fcg?${param}&tpl=yqq_song_detail&format=json`,
+      {
+        headers: {
+          ...getChinaMainlandHeaders(),
+          'User-Agent': UA,
+          Referer: 'https://y.qq.com/',
+          ...(qqCookie ? { Cookie: qqCookie } : {}),
+        },
+        signal: AbortSignal.timeout(6000),
+      },
+    );
     if (!res.ok) {
       void res.body?.cancel().catch(() => {});
       return null;
     }
     const json = (await res.json()) as {
-      songinfo?: {
-        data?: {
-          track_info?: {
-            mid?: string;
-            name?: string;
-            interval?: number;
-            pay?: { pay_play?: number };
-            singer?: Array<{ name?: string }>;
-            album?: { mid?: string; name?: string };
-          };
-        };
-      };
+      data?: Array<{
+        mid?: string;
+        name?: string;
+        interval?: number;
+        pay?: { pay_play?: number };
+        singer?: Array<{ name?: string }>;
+        album?: { mid?: string; name?: string };
+      }>;
     };
-    const info = json.songinfo?.data?.track_info;
+    const info = json.data?.[0];
     if (!info?.mid || !info.name) return null;
     return {
       sourceId: info.mid,
@@ -722,6 +850,7 @@ export async function searchQQMusic(
     const res = await fetch('https://u.y.qq.com/cgi-bin/musicu.fcg', {
       method: 'POST',
       headers: {
+        ...getChinaMainlandHeaders(),
         'User-Agent': UA,
         Referer: 'https://y.qq.com/',
         Origin: 'https://y.qq.com',
@@ -808,6 +937,7 @@ export async function searchQQMusic(
       `https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg?is_xml=0&format=json&key=${encodeURIComponent(query)}`,
       {
         headers: {
+          ...getChinaMainlandHeaders(),
           'User-Agent': UA,
           Referer: 'https://y.qq.com/',
           ...(qqCookie ? { Cookie: qqCookie } : {}),
@@ -864,6 +994,7 @@ export async function searchKugouMusic(
       `http://mobilecdn.kugou.com/api/v3/search/song?format=json&keyword=${encodeURIComponent(query)}&page=1&pagesize=${limit}&showtype=1`,
       {
         headers: {
+          ...getChinaMainlandHeaders(),
           'User-Agent': UA,
           Referer: 'https://www.kugou.com/',
           ...(kugouCookie ? { Cookie: kugouCookie } : {}),
@@ -916,6 +1047,7 @@ export async function searchKugouMusic(
       `http://songsearch.kugou.com/song_search_v2?keyword=${encodeURIComponent(query)}&page=1&pagesize=${limit}&platform=WebFilter&format=json`,
       {
         headers: {
+          ...getChinaMainlandHeaders(),
           'User-Agent': UA,
           Referer: 'https://www.kugou.com/',
           ...(kugouCookie ? { Cookie: kugouCookie } : {}),
@@ -961,44 +1093,206 @@ export async function searchKugouMusic(
   }
 }
 
+async function getKugouSongByHash(
+  rawHash: string,
+  kugouCookie?: string,
+): Promise<SearchResultItem | null> {
+  const hash = rawHash.trim();
+  if (!/^[a-fA-F0-9]{32}$/.test(hash)) return null;
+  const kg = parseKugouCookieFields(kugouCookie);
+  try {
+    const res = await fetch(
+      `https://m.kugou.com/app/i/getSongInfo.php?cmd=playInfo&hash=${encodeURIComponent(hash)}`,
+      {
+        headers: {
+          ...getChinaMainlandHeaders(),
+          'User-Agent': UA,
+          Referer: 'https://www.kugou.com/',
+          Cookie: kg.cookieHeader,
+        },
+        signal: AbortSignal.timeout(6000),
+      },
+    );
+    if (!res.ok) {
+      void res.body?.cancel().catch(() => {});
+      return null;
+    }
+    const json = (await res.json()) as {
+      hash?: string;
+      songName?: string;
+      singerName?: string;
+      album_img?: string;
+      imgUrl?: string;
+      albumid?: string | number;
+      timeLength?: number;
+      privilege?: number;
+    };
+    if (!json.songName) return null;
+    const rawCover = (json.album_img || json.imgUrl || '').replace('{size}', '400');
+    return {
+      sourceId: String(json.hash || hash),
+      extraId: json.albumid ? String(json.albumid) : undefined,
+      source: 'kugou',
+      mediaKind: 'audio',
+      title: stripHtmlTags(String(json.songName)),
+      artist: stripHtmlTags(String(json.singerName || '酷狗歌手')),
+      coverUrl: normalizeCoverUrl(rawCover),
+      durationSec: Math.max(0, Math.round(json.timeLength || 0)),
+      isVip: Number(json.privilege || 0) >= 8,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function getKugouSongByShareChain(
+  rawChain: string,
+  kugouCookie?: string,
+): Promise<SearchResultItem | null> {
+  const chain = rawChain.trim();
+  if (!/^[a-zA-Z0-9_-]{4,40}$/.test(chain)) return null;
+
+  let currentUrl = `https://m.kugou.com/share/song.html?chain=${encodeURIComponent(chain)}`;
+  for (let hop = 0; hop < 3; hop++) {
+    const check = isAllowedPlaylistUrl(currentUrl);
+    if (!check.ok || !check.url || !check.url.hostname.toLowerCase().endsWith('kugou.com')) {
+      return null;
+    }
+    try {
+      const res = await fetch(check.url.toString(), {
+        method: 'GET',
+        redirect: 'manual',
+        headers: {
+          ...getChinaMainlandHeaders(),
+          'User-Agent': UA,
+          Referer: 'https://www.kugou.com/',
+        },
+        signal: AbortSignal.timeout(6000),
+      });
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers.get('location');
+        void res.body?.cancel().catch(() => {});
+        if (!loc) return null;
+        const nextUrl = new URL(loc, check.url).toString();
+        const hashInLoc = nextUrl.match(/[?&]hash=([a-fA-F0-9]{32})/i);
+        if (hashInLoc) {
+          return getKugouSongByHash(hashInLoc[1], kugouCookie);
+        }
+        currentUrl = nextUrl;
+        continue;
+      }
+      if (!res.ok) {
+        void res.body?.cancel().catch(() => {});
+        return null;
+      }
+      const html = (await res.text()).slice(0, 131072);
+      const hashMatch =
+        html.match(/"hash"\s*:\s*"([a-fA-F0-9]{32})"/i) ||
+        html.match(/[?&]hash=([a-fA-F0-9]{32})/i);
+      if (hashMatch) {
+        return getKugouSongByHash(hashMatch[1], kugouCookie);
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+const DEFAULT_ENABLED_SOURCES: ConfigurableMediaSource[] = [
+  'netease',
+  'qqmusic',
+  'kugou',
+  'bilibili_video',
+  'bilibili_audio',
+  'folia',
+];
+
 export async function parseDirectInputOrSearch(
   rawInput: string,
   preferredSource: SearchSourceFilter,
   cookies: ProviderAuthContext,
+  enabledSources?: ConfigurableMediaSource[],
 ): Promise<SearchResultItem[]> {
   const input = rawInput.trim();
   if (!input) return [];
 
+  const activeSet = new Set<ConfigurableMediaSource>(
+    enabledSources && enabledSources.length > 0 ? enabledSources : DEFAULT_ENABLED_SOURCES,
+  );
+
+  // 0. Expand allowlisted mainland short links & mobile share codes (SSRF-safe, no cookies sent)
+  let effectiveInput = input;
+  const qqShortCodeMatch = input.match(/^(?:base\/fcgi-bin\/)?u\?__=([a-zA-Z0-9_-]{6,24})$/i);
+  if (qqShortCodeMatch) {
+    effectiveInput = `https://c6.y.qq.com/base/fcgi-bin/u?__=${encodeURIComponent(qqShortCodeMatch[1])}`;
+  }
+
+  if (/https?:\/\//i.test(effectiveInput)) {
+    const candidateUrl = extractCandidatePlaylistUrl(effectiveInput);
+    const check = isAllowedPlaylistUrl(candidateUrl);
+    if (check.ok && check.url && SHORTLINK_RESOLVE_HOSTS.has(check.url.hostname.toLowerCase())) {
+      const expanded = await resolveShortPlaylistUrl(candidateUrl);
+      if (expanded && isAllowedPlaylistUrl(expanded).ok) {
+        effectiveInput = expanded;
+      }
+    }
+  }
+
   // 1. Direct BV / AV video link or ID
-  if (/BV[0-9A-Za-z]{10}/i.test(input) || /\bav\d+\b/i.test(input)) {
-    const info = await getBilibiliVideoInfo(input, cookies.bilibili);
+  if (
+    activeSet.has('bilibili_video') &&
+    (/BV[0-9A-Za-z]{10}/i.test(effectiveInput) || /\bav\d+\b/i.test(effectiveInput))
+  ) {
+    const info = await getBilibiliVideoInfo(effectiveInput, cookies.bilibili);
     if (info) return [info];
   }
 
   // 2. Direct Bilibili Audio ID (au12345)
-  if (/\bau\d+\b/i.test(input)) {
-    const match = input.match(/\bau(\d+)\b/i);
+  if (activeSet.has('bilibili_audio') && /\bau\d+\b/i.test(effectiveInput)) {
+    const match = effectiveInput.match(/\bau(\d+)\b/i);
     if (match) {
       const info = await getBilibiliAudioInfo(match[1], cookies.bilibili);
       if (info) return [info];
     }
   }
 
-  // 3. NetEase song link or ID
-  const neMatch = input.match(/music\.163\.com\/.*(?:song\?id=|song\/)(\d+)/i);
-  if (neMatch) {
+  // 3. NetEase song link or explicit ID shorthand (music.163.com/...song?id=, id=12345, ncm:12345)
+  const neMatch =
+    effectiveInput.match(/music\.163\.com\/.*(?:song\?[^#\s]*\bid=|song\/)(\d+)/i) ||
+    input.match(/^(?:id=|ncm:)(\d{4,15})$/i);
+  if (neMatch && activeSet.has('netease')) {
     const info = await getNetEaseSongById(neMatch[1], cookies.netease);
     if (info) return [info];
   }
 
-  // 4. QQ Music songDetail link (y.qq.com/n/ryqq/songDetail/<mid>)
-  const qqMatch = input.match(/y\.qq\.com\/.*(?:songDetail\/|songmid=)([a-zA-Z0-9]+)/i);
-  if (qqMatch) {
+  // 4. QQ Music songDetail / songmid / numeric songid link
+  const qqMatch =
+    effectiveInput.match(/y\.qq\.com\/.*(?:songDetail\/|songmid=|mid=)([a-zA-Z0-9]+)/i) ||
+    effectiveInput.match(/y\.qq\.com\/.*[?&]songid=(\d+)/i);
+  if (qqMatch && activeSet.has('qqmusic')) {
     const info = await getQQMusicSongByMid(qqMatch[1], cookies.qqmusic);
     if (info) return [info];
   }
 
-  // 5. Direct audio/video URL
+  // 5. Kugou song share chain or direct hash link
+  if (activeSet.has('kugou')) {
+    const kgHashMatch = effectiveInput.match(/kugou\.com\/[^\s]*[?&#]hash=([a-fA-F0-9]{32})/i);
+    if (kgHashMatch) {
+      const info = await getKugouSongByHash(kgHashMatch[1], cookies.kugou);
+      if (info) return [info];
+    }
+    const kgChainMatch =
+      effectiveInput.match(/kugou\.com\/[^\s]*[?&]chain=([a-zA-Z0-9_-]{4,40})/i) ||
+      input.match(/^chain=([a-zA-Z0-9_-]{4,40})$/i);
+    if (kgChainMatch) {
+      const info = await getKugouSongByShareChain(kgChainMatch[1], cookies.kugou);
+      if (info) return [info];
+    }
+  }
+
+  // 6. Direct audio/video URL
   if (/^https?:\/\/.+\.(mp3|m4a|ogg|wav|mp4|webm)(\?.*)?$/i.test(input)) {
     const isVideo = /\.(mp4|webm)(\?.*)?$/i.test(input);
     const filename = decodeURIComponent(input.split('/').pop()?.split('?')[0] || '外部直链音源');
@@ -1018,29 +1312,33 @@ export async function parseDirectInputOrSearch(
 
   // 6. Targeted single-platform search
   if (preferredSource === 'netease') {
-    return searchNetEase(input, 10, cookies.netease);
+    return activeSet.has('netease') ? searchNetEase(input, 10, cookies.netease) : [];
   }
   if (preferredSource === 'qqmusic') {
-    return searchQQMusic(input, 10, cookies.qqmusic);
+    return activeSet.has('qqmusic') ? searchQQMusic(input, 10, cookies.qqmusic) : [];
   }
   if (preferredSource === 'kugou') {
-    return searchKugouMusic(input, 10, cookies.kugou);
+    return activeSet.has('kugou') ? searchKugouMusic(input, 10, cookies.kugou) : [];
   }
   if (preferredSource === 'bilibili_video' || preferredSource === 'bilibili_audio') {
-    return searchBilibiliVideo(input, 10, cookies.bilibili);
+    return activeSet.has(preferredSource)
+      ? searchBilibiliVideo(input, 10, cookies.bilibili)
+      : [];
   }
   if (preferredSource === 'folia') {
-    if (!cookies.folia?.enabled) return [];
+    if (!activeSet.has('folia') || !cookies.folia?.enabled) return [];
     return searchFoliaStage(input, cookies.folia.baseUrl, cookies.folia.token, 10);
   }
 
-  // 7. Auto multi-platform aggregate search (NetEase + QQ + Kugou + Bilibili + optional Folia)
+  // 7. Auto multi-platform aggregate search (only queries enabled sources)
   const [neResults, qqResults, kgResults, biliResults, foliaResults] = await Promise.all([
-    searchNetEase(input, 4, cookies.netease),
-    searchQQMusic(input, 4, cookies.qqmusic),
-    searchKugouMusic(input, 4, cookies.kugou),
-    searchBilibiliVideo(input, 4, cookies.bilibili),
-    cookies.folia?.enabled
+    activeSet.has('netease') ? searchNetEase(input, 4, cookies.netease) : Promise.resolve([]),
+    activeSet.has('qqmusic') ? searchQQMusic(input, 4, cookies.qqmusic) : Promise.resolve([]),
+    activeSet.has('kugou') ? searchKugouMusic(input, 4, cookies.kugou) : Promise.resolve([]),
+    activeSet.has('bilibili_video') || activeSet.has('bilibili_audio')
+      ? searchBilibiliVideo(input, 4, cookies.bilibili)
+      : Promise.resolve([]),
+    activeSet.has('folia') && cookies.folia?.enabled
       ? searchFoliaStage(input, cookies.folia.baseUrl, cookies.folia.token, 3)
       : Promise.resolve([]),
   ]);
@@ -1054,6 +1352,829 @@ export async function parseDirectInputOrSearch(
     }
   }
   return interleaved;
+}
+
+// ==========================================
+// Playlist URL Import (Idle Playlist)
+// ==========================================
+
+export interface ImportedPlaylistResult {
+  platform: 'netease' | 'qqmusic' | 'kugou' | 'bilibili_video' | 'bilibili_audio';
+  platformLabel: string;
+  playlistId: string;
+  playlistName: string;
+  totalCount: number;
+  tracks: SearchResultItem[];
+}
+
+const ALLOWED_PLAYLIST_HOST_SUFFIXES = [
+  '.163.com',
+  '163.com',
+  '.163cn.tv',
+  '163cn.tv',
+  '.qq.com',
+  'qq.com',
+  '.bilibili.com',
+  'bilibili.com',
+  '.b23.tv',
+  'b23.tv',
+  '.bili2233.cn',
+  'bili2233.cn',
+  '.kugou.com',
+  'kugou.com',
+];
+
+const SHORTLINK_RESOLVE_HOSTS = new Set([
+  '163cn.tv',
+  'b23.tv',
+  'bili2233.cn',
+  'c.y.qq.com',
+  'c6.y.qq.com',
+  't1.kugou.com',
+  't2.kugou.com',
+  't3.kugou.com',
+  't4.kugou.com',
+]);
+
+function isAllowedPlaylistUrl(rawUrl: string): { ok: boolean; url?: URL } {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return { ok: false };
+    }
+    if (isPrivateOrLoopbackHost(parsed.hostname)) {
+      return { ok: false };
+    }
+    const host = parsed.hostname.toLowerCase();
+    const allowed = ALLOWED_PLAYLIST_HOST_SUFFIXES.some((suffix) =>
+      suffix.startsWith('.') ? host.endsWith(suffix) || host === suffix.slice(1) : host === suffix,
+    );
+    return allowed ? { ok: true, url: parsed } : { ok: false };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function extractCandidatePlaylistUrl(rawInput: string): string {
+  const trimmed = rawInput.trim();
+  const match = trimmed.match(/https?:\/\/[^\s<>'"\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]+/i);
+  if (match) {
+    return match[0].replace(/[),.;!?]+$/, '');
+  }
+  return trimmed;
+}
+
+async function resolveShortPlaylistUrl(rawUrl: string): Promise<string> {
+  const initialCheck = isAllowedPlaylistUrl(rawUrl);
+  if (!initialCheck.ok || !initialCheck.url) {
+    return rawUrl;
+  }
+  const initialHost = initialCheck.url.hostname.toLowerCase();
+  if (!SHORTLINK_RESOLVE_HOSTS.has(initialHost)) {
+    return initialCheck.url.toString();
+  }
+
+  let current = initialCheck.url.toString();
+  for (let hop = 0; hop < 3; hop++) {
+    const check = isAllowedPlaylistUrl(current);
+    if (!check.ok || !check.url) break;
+    try {
+      const res = await fetch(check.url.toString(), {
+        method: 'GET',
+        redirect: 'manual',
+        headers: {
+          ...getChinaMainlandHeaders(),
+          'User-Agent': UA,
+        },
+        signal: AbortSignal.timeout(6000),
+      });
+      void res.body?.cancel().catch(() => {});
+      const loc = res.headers.get('location');
+      if (loc && res.status >= 300 && res.status < 400) {
+        const nextUrl = new URL(loc, check.url).toString();
+        const nextCheck = isAllowedPlaylistUrl(nextUrl);
+        if (!nextCheck.ok || !nextCheck.url) {
+          break;
+        }
+        current = nextCheck.url.toString();
+        continue;
+      }
+      break;
+    } catch {
+      break;
+    }
+  }
+  return current;
+}
+
+async function fetchNetEasePlaylist(
+  playlistId: string,
+  limit: number,
+  neteaseCookie?: string,
+): Promise<ImportedPlaylistResult> {
+  const cookieHeader = buildNetEaseCookieHeader(neteaseCookie);
+  const res = await fetch(
+    `https://music.163.com/api/v6/playlist/detail?id=${encodeURIComponent(playlistId)}&n=${Math.min(limit, 100)}`,
+    {
+      headers: {
+        ...getChinaMainlandHeaders(),
+        'User-Agent': UA,
+        Referer: 'https://music.163.com/',
+        Cookie: cookieHeader,
+      },
+      signal: AbortSignal.timeout(9000),
+    },
+  );
+  if (!res.ok) {
+    void res.body?.cancel().catch(() => {});
+    throw new Error(`网易云歌单接口返回异常 (${res.status})`);
+  }
+  const json = (await res.json()) as {
+    code?: number;
+    message?: string;
+    playlist?: {
+      name?: string;
+      trackCount?: number;
+      trackIds?: Array<{ id?: number }>;
+      tracks?: Array<{
+        id?: number;
+        name?: string;
+        dt?: number;
+        fee?: number;
+        ar?: Array<{ name?: string }>;
+        al?: { name?: string; picUrl?: string };
+      }>;
+    };
+  };
+
+  if (json.code && json.code !== 200) {
+    throw new Error(json.message || '网易云歌单无法访问，若为私密歌单请先登录网易云账号');
+  }
+
+  const pl = json.playlist;
+  if (!pl) {
+    throw new Error('未找到对应的网易云歌单，请检查链接是否正确');
+  }
+
+  const mapSong = (s: {
+    id?: number;
+    name?: string;
+    dt?: number;
+    fee?: number;
+    ar?: Array<{ name?: string }>;
+    al?: { name?: string; picUrl?: string };
+  }): SearchResultItem | null => {
+    if (!s.id || !s.name) return null;
+    return {
+      sourceId: String(s.id),
+      source: 'netease',
+      mediaKind: 'audio',
+      title: s.name,
+      artist: (s.ar || []).map((a) => a.name).filter(Boolean).join(' / ') || '未知歌手',
+      album: s.al?.name || '',
+      coverUrl: normalizeCoverUrl(s.al?.picUrl),
+      durationSec: Math.round((s.dt || 0) / 1000),
+      isVip: s.fee === 1,
+    };
+  };
+
+  const trackIds = (pl.trackIds || [])
+    .map((t) => Number(t.id))
+    .filter((id) => Number.isFinite(id) && id > 0);
+  const directTracks = (pl.tracks || []).map(mapSong).filter((x): x is SearchResultItem => Boolean(x));
+
+  let tracks: SearchResultItem[] = directTracks.slice(0, limit);
+  const targetCount = Math.min(limit, trackIds.length || directTracks.length);
+
+  // If unauthenticated detail truncated tracks, batch-fetch missing IDs via /api/v3/song/detail
+  if (tracks.length < targetCount && trackIds.length > tracks.length) {
+    const existingMap = new Map(tracks.map((t) => [t.sourceId, t]));
+    const wantedIds = trackIds.slice(0, targetCount);
+    const missingIds = wantedIds.filter((id) => !existingMap.has(String(id)));
+
+    for (let i = 0; i < missingIds.length; i += 50) {
+      const chunk = missingIds.slice(i, i + 50);
+      try {
+        const detailRes = await fetch('https://music.163.com/api/v3/song/detail', {
+          method: 'POST',
+          headers: {
+            ...getChinaMainlandHeaders(),
+            'User-Agent': UA,
+            Referer: 'https://music.163.com/',
+            'Content-Type': 'application/x-www-form-urlencoded',
+            Cookie: cookieHeader,
+          },
+          body: `c=${encodeURIComponent(JSON.stringify(chunk.map((id) => ({ id }))))}`,
+          signal: AbortSignal.timeout(9000),
+        });
+        if (!detailRes.ok) {
+          void detailRes.body?.cancel().catch(() => {});
+          continue;
+        }
+        const detailJson = (await detailRes.json()) as {
+          songs?: Array<{
+            id?: number;
+            name?: string;
+            dt?: number;
+            fee?: number;
+            ar?: Array<{ name?: string }>;
+            al?: { name?: string; picUrl?: string };
+          }>;
+        };
+        for (const song of detailJson.songs || []) {
+          const mapped = mapSong(song);
+          if (mapped) existingMap.set(mapped.sourceId, mapped);
+        }
+      } catch {
+        // Keep partial results if one batch times out
+      }
+    }
+
+    tracks = wantedIds
+      .map((id) => existingMap.get(String(id)))
+      .filter((x): x is SearchResultItem => Boolean(x));
+  }
+
+  return {
+    platform: 'netease',
+    platformLabel: '网易云歌单',
+    playlistId,
+    playlistName: pl.name || `网易云歌单 #${playlistId}`,
+    totalCount: pl.trackCount || trackIds.length || tracks.length,
+    tracks,
+  };
+}
+
+async function fetchQQMusicPlaylist(
+  disstid: string,
+  limit: number,
+  qqCookie?: string,
+): Promise<ImportedPlaylistResult> {
+  // 1. Primary: QQ Music fcg_ucc_getcdinfo_byids_cp
+  try {
+    const res = await fetch(
+      `https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg?type=1&json=1&utf8=1&onlysong=0&disstid=${encodeURIComponent(disstid)}&format=json&inCharset=utf8&outCharset=utf-8`,
+      {
+        headers: {
+          ...getChinaMainlandHeaders(),
+          'User-Agent': UA,
+          Referer: 'https://y.qq.com/',
+          Origin: 'https://y.qq.com',
+          ...(qqCookie ? { Cookie: qqCookie } : {}),
+        },
+        signal: AbortSignal.timeout(9000),
+      },
+    );
+    if (res.ok) {
+      const json = (await res.json()) as {
+        code?: number;
+        cdlist?: Array<{
+          dissname?: string;
+          total_song_num?: number;
+          songlist?: Array<{
+            songmid?: string;
+            songname?: string;
+            albummid?: string;
+            albumname?: string;
+            interval?: number;
+            pay?: { payplay?: number };
+            singer?: Array<{ name?: string }>;
+          }>;
+        }>;
+      };
+      const cd = json.cdlist?.[0];
+      const list = cd?.songlist || [];
+      if (list.length > 0) {
+        const tracks: SearchResultItem[] = list
+          .filter((s) => Boolean(s.songmid && s.songname))
+          .slice(0, limit)
+          .map((s) => ({
+            sourceId: String(s.songmid),
+            extraId: s.albummid || undefined,
+            source: 'qqmusic',
+            mediaKind: 'audio',
+            title: stripHtmlTags(String(s.songname)),
+            artist: (s.singer || []).map((a) => a.name).filter(Boolean).join(' / ') || 'QQ音乐歌手',
+            album: s.albumname || '',
+            coverUrl: buildQqAlbumCover(s.albummid),
+            durationSec: Math.max(0, Math.round(s.interval || 0)),
+            isVip: s.pay?.payplay === 1,
+          }));
+        return {
+          platform: 'qqmusic',
+          platformLabel: 'QQ音乐歌单',
+          playlistId: disstid,
+          playlistName: stripHtmlTags(cd?.dissname || `QQ音乐歌单 #${disstid}`),
+          totalCount: cd?.total_song_num || list.length,
+          tracks,
+        };
+      }
+    } else {
+      void res.body?.cancel().catch(() => {});
+    }
+  } catch {
+    // fall through to musicu.fcg
+  }
+
+  // 2. Fallback: u.y.qq.com musicu uniform_get_Dissinfo
+  const uin = extractQqUinFromCookie(qqCookie);
+  const authst = extractQqAuthKeyFromCookie(qqCookie);
+  const res = await fetch('https://u.y.qq.com/cgi-bin/musicu.fcg', {
+    method: 'POST',
+    headers: {
+      ...getChinaMainlandHeaders(),
+      'User-Agent': UA,
+      Referer: 'https://y.qq.com/',
+      Origin: 'https://y.qq.com',
+      'Content-Type': 'application/json',
+      ...(qqCookie ? { Cookie: qqCookie } : {}),
+    },
+    body: JSON.stringify({
+      comm: {
+        ct: 24,
+        cv: 4747474,
+        format: 'json',
+        uin,
+        ...(authst ? { authst } : {}),
+      },
+      req: {
+        module: 'music.srfDissInfo.aiDissInfo',
+        method: 'uniform_get_Dissinfo',
+        param: {
+          disstid: Number(disstid),
+          song_begin: 0,
+          song_num: Math.min(limit, 100),
+          onlysonglist: 0,
+        },
+      },
+    }),
+    signal: AbortSignal.timeout(9000),
+  });
+  if (!res.ok) {
+    void res.body?.cancel().catch(() => {});
+    throw new Error(`QQ音乐歌单接口返回异常 (${res.status})`);
+  }
+  const json = (await res.json()) as {
+    req?: {
+      code?: number;
+      data?: {
+        dirinfo?: { title?: string; songnum?: number };
+        songlist?: Array<{
+          mid?: string;
+          name?: string;
+          interval?: number;
+          pay?: { pay_play?: number };
+          singer?: Array<{ name?: string }>;
+          album?: { mid?: string; name?: string };
+        }>;
+      };
+    };
+  };
+  const data = json.req?.data;
+  const list = data?.songlist || [];
+  if (list.length === 0) {
+    throw new Error('未能读取到 QQ音乐歌单曲目，请确认歌单为公开状态或先登录 QQ音乐账号');
+  }
+
+  const tracks: SearchResultItem[] = list
+    .filter((s) => Boolean(s.mid && s.name))
+    .slice(0, limit)
+    .map((s) => ({
+      sourceId: String(s.mid),
+      extraId: s.album?.mid || undefined,
+      source: 'qqmusic',
+      mediaKind: 'audio',
+      title: stripHtmlTags(String(s.name)),
+      artist: (s.singer || []).map((a) => a.name).filter(Boolean).join(' / ') || 'QQ音乐歌手',
+      album: s.album?.name || '',
+      coverUrl: buildQqAlbumCover(s.album?.mid),
+      durationSec: Math.max(0, Math.round(s.interval || 0)),
+      isVip: s.pay?.pay_play === 1,
+    }));
+
+  return {
+    platform: 'qqmusic',
+    platformLabel: 'QQ音乐歌单',
+    playlistId: disstid,
+    playlistName: stripHtmlTags(data?.dirinfo?.title || `QQ音乐歌单 #${disstid}`),
+    totalCount: data?.dirinfo?.songnum || tracks.length,
+    tracks,
+  };
+}
+
+async function fetchBilibiliFavPlaylist(
+  mediaId: string,
+  limit: number,
+  biliCookie?: string,
+): Promise<ImportedPlaylistResult> {
+  const cookie = await buildBiliSessionCookie(biliCookie);
+  const tracks: SearchResultItem[] = [];
+  let playlistName = `B站收藏夹 #${mediaId}`;
+  let totalCount = 0;
+
+  const maxPages = Math.min(5, Math.ceil(limit / 20));
+  for (let pn = 1; pn <= maxPages && tracks.length < limit; pn++) {
+    const res = await fetch(
+      `https://api.bilibili.com/x/v3/fav/resource/list?media_id=${encodeURIComponent(mediaId)}&pn=${pn}&ps=20&platform=web`,
+      {
+        headers: buildBiliHeaders(cookie),
+        signal: AbortSignal.timeout(8000),
+      },
+    );
+    if (!res.ok) {
+      void res.body?.cancel().catch(() => {});
+      if (pn === 1) throw new Error(`B站收藏夹接口返回异常 (${res.status})`);
+      break;
+    }
+    const json = (await res.json()) as {
+      code?: number;
+      message?: string;
+      data?: {
+        info?: { title?: string; media_count?: number };
+        has_more?: boolean;
+        medias?: Array<{
+          bvid?: string;
+          title?: string;
+          cover?: string;
+          duration?: number;
+          attr?: number;
+          upper?: { name?: string };
+          ugc?: { first_cid?: number };
+          cnt_info?: { play?: number };
+        }>;
+      };
+    };
+    if (json.code !== 0) {
+      if (pn === 1) {
+        throw new Error(json.message || 'B站收藏夹无法读取，若为私密收藏夹请先登录B站账号');
+      }
+      break;
+    }
+    if (pn === 1) {
+      if (json.data?.info?.title) playlistName = json.data.info.title;
+      totalCount = json.data?.info?.media_count || 0;
+    }
+    const medias = json.data?.medias || [];
+    for (const m of medias) {
+      if (!m.bvid || !m.title || m.attr === 9 || m.title === '已失效视频') continue;
+      tracks.push({
+        sourceId: m.bvid,
+        bvid: m.bvid,
+        cid: m.ugc?.first_cid,
+        source: 'bilibili_video',
+        mediaKind: 'video',
+        title: stripHtmlTags(m.title),
+        artist: m.upper?.name || 'B站 UP 主',
+        coverUrl: normalizeCoverUrl(m.cover),
+        durationSec: Math.max(0, Math.round(m.duration || 0)),
+        playCount: m.cnt_info?.play,
+      });
+      if (tracks.length >= limit) break;
+    }
+    if (!json.data?.has_more || medias.length === 0) break;
+  }
+
+  if (tracks.length === 0) {
+    throw new Error('该 B站收藏夹暂无可导入的有效视频');
+  }
+
+  return {
+    platform: 'bilibili_video',
+    platformLabel: 'B站收藏夹',
+    playlistId: mediaId,
+    playlistName,
+    totalCount: totalCount || tracks.length,
+    tracks,
+  };
+}
+
+async function fetchBilibiliSeasonPlaylist(
+  mid: string,
+  seasonId: string,
+  limit: number,
+  biliCookie?: string,
+): Promise<ImportedPlaylistResult> {
+  const cookie = await buildBiliSessionCookie(biliCookie);
+  const tracks: SearchResultItem[] = [];
+  let playlistName = `B站合集 #${seasonId}`;
+  let totalCount = 0;
+
+  const maxPages = Math.min(4, Math.ceil(limit / 30));
+  for (let pn = 1; pn <= maxPages && tracks.length < limit; pn++) {
+    const res = await fetch(
+      `https://api.bilibili.com/x/polymer/web-space/seasons_archives_list?mid=${encodeURIComponent(mid)}&season_id=${encodeURIComponent(seasonId)}&sort_reverse=false&page_num=${pn}&page_size=30`,
+      {
+        headers: buildBiliHeaders(cookie),
+        signal: AbortSignal.timeout(8000),
+      },
+    );
+    if (!res.ok) {
+      void res.body?.cancel().catch(() => {});
+      if (pn === 1) throw new Error(`B站合集接口返回异常 (${res.status})`);
+      break;
+    }
+    const json = (await res.json()) as {
+      code?: number;
+      message?: string;
+      data?: {
+        meta?: { name?: string; total?: number };
+        archives?: Array<{
+          bvid?: string;
+          title?: string;
+          pic?: string;
+          duration?: number;
+          stat?: { view?: number };
+        }>;
+      };
+    };
+    if (json.code !== 0) {
+      if (pn === 1) throw new Error(json.message || 'B站视频合集读取失败');
+      break;
+    }
+    if (pn === 1) {
+      if (json.data?.meta?.name) playlistName = json.data.meta.name;
+      totalCount = json.data?.meta?.total || 0;
+    }
+    const archives = json.data?.archives || [];
+    for (const a of archives) {
+      if (!a.bvid || !a.title) continue;
+      tracks.push({
+        sourceId: a.bvid,
+        bvid: a.bvid,
+        source: 'bilibili_video',
+        mediaKind: 'video',
+        title: stripHtmlTags(a.title),
+        artist: playlistName,
+        coverUrl: normalizeCoverUrl(a.pic),
+        durationSec: Math.max(0, Math.round(a.duration || 0)),
+        playCount: a.stat?.view,
+      });
+      if (tracks.length >= limit) break;
+    }
+    if (archives.length < 30) break;
+  }
+
+  if (tracks.length === 0) {
+    throw new Error('该 B站合集暂无可导入的视频');
+  }
+
+  return {
+    platform: 'bilibili_video',
+    platformLabel: 'B站视频合集',
+    playlistId: seasonId,
+    playlistName,
+    totalCount: totalCount || tracks.length,
+    tracks,
+  };
+}
+
+async function fetchBilibiliAudioMenu(
+  amId: string,
+  limit: number,
+  biliCookie?: string,
+): Promise<ImportedPlaylistResult> {
+  const cookie = await buildBiliSessionCookie(biliCookie);
+  const res = await fetch(
+    `https://www.bilibili.com/audio/music-service-c/web/song/of-menu?sid=${encodeURIComponent(amId)}&pn=1&ps=${Math.min(limit, 100)}`,
+    {
+      headers: buildBiliHeaders(cookie),
+      signal: AbortSignal.timeout(8000),
+    },
+  );
+  if (!res.ok) {
+    void res.body?.cancel().catch(() => {});
+    throw new Error(`B站音频歌单接口返回异常 (${res.status})`);
+  }
+  const json = (await res.json()) as {
+    code?: number;
+    msg?: string;
+    data?: {
+      totalSize?: number;
+      data?: Array<{
+        id?: number;
+        title?: string;
+        author?: string;
+        uname?: string;
+        cover?: string;
+        duration?: number;
+      }>;
+    };
+  };
+  if (json.code !== 0 || !json.data?.data?.length) {
+    throw new Error(json.msg || '未能读取到 B站音频歌单曲目');
+  }
+  const tracks: SearchResultItem[] = json.data.data
+    .filter((item) => Boolean(item.id && item.title))
+    .slice(0, limit)
+    .map((item) => ({
+      sourceId: String(item.id),
+      source: 'bilibili_audio',
+      mediaKind: 'audio',
+      title: stripHtmlTags(String(item.title)),
+      artist: item.author || item.uname || 'B站音乐人',
+      coverUrl: normalizeCoverUrl(item.cover),
+      durationSec: Math.max(0, Math.round(item.duration || 0)),
+    }));
+
+  return {
+    platform: 'bilibili_audio',
+    platformLabel: 'B站音频歌单',
+    playlistId: amId,
+    playlistName: `B站音频歌单 am${amId}`,
+    totalCount: json.data.totalSize || tracks.length,
+    tracks,
+  };
+}
+
+async function fetchKugouPlaylist(
+  specialId: string,
+  limit: number,
+  kugouCookie?: string,
+): Promise<ImportedPlaylistResult> {
+  const headers: Record<string, string> = {
+    ...getChinaMainlandHeaders(),
+    'User-Agent': UA,
+    Referer: 'https://www.kugou.com/',
+    ...(kugouCookie ? { Cookie: kugouCookie } : {}),
+  };
+
+  const [songRes, infoRes] = await Promise.all([
+    fetch(
+      `http://mobilecdn.kugou.com/api/v3/special/song?specialid=${encodeURIComponent(specialId)}&page=1&pagesize=${Math.min(limit, 100)}&plat=0&version=9108`,
+      { headers, signal: AbortSignal.timeout(9000) },
+    ),
+    fetch(
+      `http://mobilecdn.kugou.com/api/v3/special/info?specialid=${encodeURIComponent(specialId)}&plat=0&version=9108`,
+      { headers, signal: AbortSignal.timeout(5000) },
+    ).catch(() => null),
+  ]);
+
+  if (!songRes.ok) {
+    void songRes.body?.cancel().catch(() => {});
+    throw new Error(`酷狗歌单接口返回异常 (${songRes.status})`);
+  }
+
+  let playlistName = `酷狗歌单 #${specialId}`;
+  if (infoRes?.ok) {
+    try {
+      const infoJson = (await infoRes.json()) as { data?: { specialname?: string } };
+      if (infoJson.data?.specialname) {
+        playlistName = stripHtmlTags(infoJson.data.specialname);
+      }
+    } catch {
+      // ignore optional title fetch error
+    }
+  } else if (infoRes) {
+    void infoRes.body?.cancel().catch(() => {});
+  }
+
+  const json = (await songRes.json()) as {
+    status?: number;
+    data?: {
+      total?: number;
+      info?: Array<{
+        hash?: string;
+        filename?: string;
+        album_id?: string | number;
+        duration?: number;
+        privilege?: number;
+      }>;
+    };
+  };
+
+  const list = json.data?.info || [];
+  if (list.length === 0) {
+    throw new Error('未能读取到酷狗歌单曲目，请检查歌单链接是否有效');
+  }
+
+  const tracks: SearchResultItem[] = list
+    .filter((s) => Boolean(s.hash && s.filename))
+    .slice(0, limit)
+    .map((s) => {
+      const rawName = stripHtmlTags(String(s.filename));
+      const dashIdx = rawName.indexOf(' - ');
+      const artist = dashIdx > 0 ? rawName.slice(0, dashIdx).trim() : '酷狗歌手';
+      const title = dashIdx > 0 ? rawName.slice(dashIdx + 3).trim() : rawName;
+      return {
+        sourceId: String(s.hash),
+        extraId: s.album_id ? String(s.album_id) : undefined,
+        source: 'kugou',
+        mediaKind: 'audio',
+        title: title || rawName,
+        artist: artist || '酷狗歌手',
+        coverUrl: '',
+        durationSec: Math.max(0, Math.round(s.duration || 0)),
+        isVip: Number(s.privilege || 0) >= 8,
+      };
+    });
+
+  return {
+    platform: 'kugou',
+    platformLabel: '酷狗歌单',
+    playlistId: specialId,
+    playlistName,
+    totalCount: json.data?.total || tracks.length,
+    tracks,
+  };
+}
+
+export async function importPlaylistFromUrl(
+  rawInput: string,
+  cookies: ProviderAuthContext,
+  rawLimit = 50,
+): Promise<ImportedPlaylistResult> {
+  const limit = Math.max(1, Math.min(100, Math.round(Number(rawLimit) || 50)));
+  const candidate = extractCandidatePlaylistUrl(rawInput);
+  if (!candidate) {
+    throw new Error('请输入有效的歌单链接');
+  }
+
+  // Allow shorthand Bilibili audio menu ID like "am12345" or "ml12345"
+  const directAm = candidate.match(/^am(\d+)$/i);
+  if (directAm) {
+    return fetchBilibiliAudioMenu(directAm[1], limit, cookies.bilibili);
+  }
+  const directMl = candidate.match(/^ml(\d+)$/i);
+  if (directMl) {
+    return fetchBilibiliFavPlaylist(directMl[1], limit, cookies.bilibili);
+  }
+
+  if (!/^https?:\/\//i.test(candidate)) {
+    throw new Error('请粘贴完整的歌单链接（支持网易云、QQ音乐、酷狗歌单与 B站收藏夹/合集）');
+  }
+
+  const urlCheck = isAllowedPlaylistUrl(candidate);
+  if (!urlCheck.ok) {
+    throw new Error(
+      '暂不支持该域名链接。目前支持：网易云音乐歌单、QQ音乐歌单、酷狗歌单、B站收藏夹 / 视频合集 / 音频歌单。',
+    );
+  }
+
+  const resolvedUrl = await resolveShortPlaylistUrl(candidate);
+  const parsedCheck = isAllowedPlaylistUrl(resolvedUrl);
+  if (!parsedCheck.ok || !parsedCheck.url) {
+    throw new Error('短链解析后的目标域名不受支持，请直接复制歌单网页链接重试');
+  }
+
+  const full = parsedCheck.url.toString();
+  const host = parsedCheck.url.hostname.toLowerCase();
+
+  // 1. NetEase Cloud Music playlist / toplist
+  if (host.endsWith('163.com')) {
+    const neMatch =
+      full.match(/(?:playlist|toplist)[^0-9]*[?&]id=(\d+)/i) ||
+      full.match(/\/playlist\/(\d+)/i);
+    if (neMatch) {
+      return fetchNetEasePlaylist(neMatch[1], limit, cookies.netease);
+    }
+  }
+
+  // 2. QQ Music playlist
+  if (host.endsWith('qq.com')) {
+    const qqMatch =
+      full.match(/\/playlist\/(\d+)/i) ||
+      full.match(/[?&](?:id|disstid|tid)=(\d+)/i);
+    if (qqMatch) {
+      return fetchQQMusicPlaylist(qqMatch[1], limit, cookies.qqmusic);
+    }
+  }
+
+  // 3. Bilibili Favorites / Video Season / Audio Menu
+  if (host.endsWith('bilibili.com')) {
+    const amMatch = full.match(/\/audio\/am(\d+)/i);
+    if (amMatch) {
+      return fetchBilibiliAudioMenu(amMatch[1], limit, cookies.bilibili);
+    }
+
+    const favMatch =
+      full.match(/\/(?:medialist\/detail|list)\/ml(\d+)/i) ||
+      full.match(/[?&](?:fid|media_id)=(\d+)/i);
+    if (favMatch) {
+      return fetchBilibiliFavPlaylist(favMatch[1], limit, cookies.bilibili);
+    }
+
+    const seasonMatch =
+      full.match(/space\.bilibili\.com\/(\d+)\/channel\/collectiondetail[^#]*[?&]sid=(\d+)/i) ||
+      full.match(/space\.bilibili\.com\/(\d+)\/lists\/(\d+)/i);
+    if (seasonMatch) {
+      return fetchBilibiliSeasonPlaylist(seasonMatch[1], seasonMatch[2], limit, cookies.bilibili);
+    }
+  }
+
+  // 4. Kugou Music special playlist
+  if (host.endsWith('kugou.com')) {
+    const kgMatch =
+      full.match(/\/special\/single\/(\d+)/i) ||
+      full.match(/\/plist\/list\/(\d+)/i) ||
+      full.match(/[?&]specialid=(\d+)/i);
+    if (kgMatch) {
+      return fetchKugouPlaylist(kgMatch[1], limit, cookies.kugou);
+    }
+  }
+
+  throw new Error(
+    '未能从该链接识别出歌单 ID。请确认链接是网易云歌单、QQ音乐歌单、酷狗歌单或 B站收藏夹/合集页面链接。',
+  );
 }
 
 export interface ResolvedPlayback {
@@ -1073,10 +2194,12 @@ async function probePlayableStream(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5000);
   try {
+    const useChinaHeaders = isAllowedProxyUrl(rawUrl).ok;
     const res = await fetch(rawUrl, {
       method: 'GET',
       redirect: 'follow',
       headers: {
+        ...(useChinaHeaders ? getChinaMainlandHeaders() : {}),
         'User-Agent': UA,
         Range: 'bytes=0-1024',
         ...(referer ? { Referer: referer } : {}),
@@ -1277,6 +2400,7 @@ export async function resolveTrackPlayback(
         const vkeyRes = await fetch('https://u.y.qq.com/cgi-bin/musicu.fcg', {
           method: 'POST',
           headers: {
+            ...getChinaMainlandHeaders(),
             'User-Agent': UA,
             Referer: 'https://y.qq.com/',
             Origin: 'https://y.qq.com',
@@ -1374,6 +2498,7 @@ export async function resolveTrackPlayback(
       try {
         const res = await fetch(endpoint, {
           headers: {
+            ...getChinaMainlandHeaders(),
             'User-Agent': UA,
             Referer: 'https://www.kugou.com/',
             Cookie: kg.cookieHeader,
@@ -1651,7 +2776,11 @@ export async function generateBiliQrLogin(): Promise<{
   qrDataUrl: string;
 }> {
   const res = await fetch('https://passport.bilibili.com/x/passport-login/web/qrcode/generate', {
-    headers: { 'User-Agent': UA, Referer: 'https://www.bilibili.com/' },
+    headers: {
+      ...getChinaMainlandHeaders(),
+      'User-Agent': UA,
+      Referer: 'https://www.bilibili.com/',
+    },
     signal: AbortSignal.timeout(7000),
   });
   if (!res.ok) {
@@ -1685,7 +2814,11 @@ export async function pollBiliQrLogin(qrcodeKey: string): Promise<{
   const res = await fetch(
     `https://passport.bilibili.com/x/passport-login/web/qrcode/poll?qrcode_key=${encodeURIComponent(qrcodeKey)}`,
     {
-      headers: { 'User-Agent': UA, Referer: 'https://www.bilibili.com/' },
+      headers: {
+        ...getChinaMainlandHeaders(),
+        'User-Agent': UA,
+        Referer: 'https://www.bilibili.com/',
+      },
       signal: AbortSignal.timeout(7000),
     },
   );
@@ -1798,6 +2931,7 @@ export async function generateNetEaseQrLogin(): Promise<{
   const res = await fetch('https://music.163.com/api/login/qrcode/unikey?type=1', {
     method: 'POST',
     headers: {
+      ...getChinaMainlandHeaders(),
       'User-Agent': UA,
       Referer: 'https://music.163.com/',
       Cookie: 'os=pc; appver=2.9.7',
@@ -1838,6 +2972,7 @@ export async function pollNetEaseQrLogin(unikey: string): Promise<{
     {
       method: 'POST',
       headers: {
+        ...getChinaMainlandHeaders(),
         'User-Agent': UA,
         Referer: 'https://music.163.com/',
         Cookie: 'os=pc; appver=2.9.7',
@@ -1921,6 +3056,7 @@ export async function verifyNetEaseCookie(rawCookie: string): Promise<AccountPro
   const res = await fetch('https://music.163.com/api/nuser/account/get', {
     method: 'POST',
     headers: {
+      ...getChinaMainlandHeaders(),
       'User-Agent': UA,
       Referer: 'https://music.163.com/',
       Cookie: cookieHeader,
@@ -1966,7 +3102,12 @@ export async function verifyQQMusicCookie(rawCookie: string): Promise<AccountPro
     const res = await fetch(
       `https://c.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg?cid=205360838&ct=20&userid=${encodeURIComponent(uin)}&reqfrom=1&reqtype=0&format=json`,
       {
-        headers: { 'User-Agent': UA, Referer: 'https://y.qq.com/', Cookie: cleaned },
+        headers: {
+          ...getChinaMainlandHeaders(),
+          'User-Agent': UA,
+          Referer: 'https://y.qq.com/',
+          Cookie: cleaned,
+        },
         signal: AbortSignal.timeout(5000),
       },
     );

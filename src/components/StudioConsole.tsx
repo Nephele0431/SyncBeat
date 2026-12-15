@@ -12,7 +12,9 @@ import {
   Gift,
   GripVertical,
   Layers,
+  Link2,
   ListMusic,
+  Loader2,
   Lock,
   MessageSquare,
   Moon,
@@ -31,7 +33,7 @@ import {
   Upload,
   UserCheck,
 } from 'lucide-react';
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { type DesktopPlaybackCommand, useDesktopBridge } from '../hooks/useDesktopBridge';
 import { useRoomSync } from '../hooks/useRoomSync';
 import { useSkinMods } from '../hooks/useSkinMods';
@@ -112,6 +114,12 @@ export function StudioConsole({
   const [captureKeywordDraft, setCaptureKeywordDraft] = useState('');
   const [dragIdleIdx, setDragIdleIdx] = useState<number | null>(null);
   const [dragOverIdleIdx, setDragOverIdleIdx] = useState<number | null>(null);
+  const [idleImportOpen, setIdleImportOpen] = useState(false);
+  const [idleImportUrl, setIdleImportUrl] = useState('');
+  const [idleImportMode, setIdleImportMode] = useState<'append' | 'replace'>('append');
+  const [idleImportLimit, setIdleImportLimit] = useState<number>(50);
+  const [idleImporting, setIdleImporting] = useState(false);
+  const [idleImportNotice, setIdleImportNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [passcodePrompt, setPasscodePrompt] = useState('');
   const [copiedObs, setCopiedObs] = useState(false);
 
@@ -125,6 +133,13 @@ export function StudioConsole({
   const state = sync.roomState;
   const stateRef = useRef(state);
   stateRef.current = state;
+
+  useEffect(() => {
+    const enabled = state?.rules.enabledSources;
+    if (searchSource !== 'auto' && enabled?.length && !enabled.includes(searchSource)) {
+      setSearchSource('auto');
+    }
+  }, [searchSource, state?.rules.enabledSources]);
 
   const handleDesktopCommand = useCallback(
     (cmd: DesktopPlaybackCommand) => {
@@ -200,6 +215,40 @@ export function StudioConsole({
       notify(err instanceof Error ? err.message : '搜索失败');
     } finally {
       setSearching(false);
+    }
+  };
+
+  const handleImportIdlePlaylist = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const rawUrl = idleImportUrl.trim();
+    if (!rawUrl) {
+      setIdleImportNotice({ ok: false, text: '请先粘贴歌单链接或分享文案' });
+      return;
+    }
+    setIdleImporting(true);
+    setIdleImportNotice(null);
+    try {
+      const res = await sync.importIdlePlaylist(rawUrl, {
+        mode: idleImportMode,
+        limit: idleImportLimit,
+      });
+      const details: string[] = [];
+      if (res.skippedDuplicates > 0) details.push(`跳过重复 ${res.skippedDuplicates} 首`);
+      if (res.truncatedCount > 0) details.push(`因上限 100 首截断 ${res.truncatedCount} 首`);
+      const suffix = details.length > 0 ? `（${details.join('，')}）` : '';
+      const msg =
+        res.addedCount > 0
+          ? `已从${res.platformLabel}《${res.playlistName}》导入 ${res.addedCount} 首曲目${suffix}`
+          : `《${res.playlistName}》中的曲目已全部存在于空闲歌单${suffix}`;
+      setIdleImportNotice({ ok: true, text: msg });
+      setIdleImportUrl('');
+      notify(msg);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '歌单解析或导入失败';
+      setIdleImportNotice({ ok: false, text: msg });
+      notify(msg);
+    } finally {
+      setIdleImporting(false);
     }
   };
 
@@ -755,13 +804,32 @@ export function StudioConsole({
                         <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2.5">
                           <div className="flex items-center gap-2 min-w-0">
                             <h3 className="text-sm font-semibold">空闲歌单（队列为空时自动轮播）</h3>
+                            <span className="text-[11px] font-mono tabular-nums text-slate-400 dark:text-slate-500">
+                              {state.idlePlaylist.length}/100
+                            </span>
                             {state.idlePlaylist.length > 1 && (
                               <span className="text-[11px] text-slate-400 dark:text-slate-500 hidden sm:inline">
-                                支持拖拽或按钮调整顺序
+                                · 支持拖拽或按钮调整顺序
                               </span>
                             )}
                           </div>
-                          <div className="flex items-center gap-3 shrink-0">
+                          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIdleImportOpen((prev) => !prev);
+                                setIdleImportNotice(null);
+                              }}
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
+                                idleImportOpen
+                                  ? 'border-rose-300 dark:border-rose-700 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300'
+                                  : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                              }`}
+                              title="通过网易云、QQ音乐、酷狗或B站歌单/收藏夹链接批量导入空闲队列"
+                            >
+                              <Link2 className="w-3.5 h-3.5" />
+                              导入歌单
+                            </button>
                             <button
                               type="button"
                               disabled={state.idlePlaylist.length < 2}
@@ -792,9 +860,95 @@ export function StudioConsole({
                             </label>
                           </div>
                         </div>
+
+                        {idleImportOpen && (
+                          <form
+                            onSubmit={(e) => void handleImportIdlePlaylist(e)}
+                            className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 space-y-2.5"
+                          >
+                            <div className="flex flex-col sm:flex-row gap-2">
+                              <input
+                                type="text"
+                                value={idleImportUrl}
+                                onChange={(e) => setIdleImportUrl(e.target.value)}
+                                placeholder="粘贴网易云、QQ音乐、酷狗歌单链接，或 B站收藏夹 / 合集 / 分享文案..."
+                                className="flex-1 min-w-0 px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-rose-500/30"
+                              />
+                              <button
+                                type="submit"
+                                disabled={idleImporting}
+                                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-rose-600 text-white hover:bg-rose-700 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+                              >
+                                {idleImporting ? (
+                                  <>
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    解析导入中...
+                                  </>
+                                ) : (
+                                  '解析并导入'
+                                )}
+                              </button>
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                              <div className="flex flex-wrap items-center gap-3">
+                                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                                  <input
+                                    type="radio"
+                                    name="idle-import-mode"
+                                    checked={idleImportMode === 'append'}
+                                    onChange={() => setIdleImportMode('append')}
+                                    className="accent-rose-600"
+                                  />
+                                  追加到末尾（自动去重）
+                                </label>
+                                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                                  <input
+                                    type="radio"
+                                    name="idle-import-mode"
+                                    checked={idleImportMode === 'replace'}
+                                    onChange={() => setIdleImportMode('replace')}
+                                    className="accent-rose-600"
+                                  />
+                                  覆盖当前空闲歌单
+                                </label>
+                              </div>
+
+                              <label className="inline-flex items-center gap-1.5">
+                                <span>单次导入上限</span>
+                                <select
+                                  value={idleImportLimit}
+                                  onChange={(e) => setIdleImportLimit(Number(e.target.value))}
+                                  className="px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-[11px]"
+                                >
+                                  <option value={20}>20 首</option>
+                                  <option value={50}>50 首</option>
+                                  <option value={100}>100 首</option>
+                                </select>
+                              </label>
+                            </div>
+
+                            <p className="text-[11px] text-slate-400 dark:text-slate-500 leading-relaxed">
+                              支持平台：网易云音乐歌单、QQ音乐歌单、酷狗歌单、B站收藏夹 / 视频合集 / 音频歌单（支持 App 分享短链；私密歌单将自动使用已登录账号读取）。
+                            </p>
+
+                            {idleImportNotice && (
+                              <div
+                                className={`text-xs px-3 py-2 rounded-lg border ${
+                                  idleImportNotice.ok
+                                    ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900 text-emerald-700 dark:text-emerald-300'
+                                    : 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300'
+                                }`}
+                              >
+                                {idleImportNotice.text}
+                              </div>
+                            )}
+                          </form>
+                        )}
+
                         {state.idlePlaylist.length === 0 ? (
                           <div className="py-8 px-5 text-center text-xs text-slate-500 dark:text-slate-400">
-                            空闲歌单当前为空（已自动记忆当前配置），可在「聚合点歌库」点击歌曲旁的「加入空闲单」添加。
+                            空闲歌单当前为空（已自动记忆当前配置），可点击上方「导入歌单」粘贴歌单链接批量导入，或在「聚合点歌库」点击「加入空闲单」添加。
                           </div>
                         ) : (
                           <div className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -1080,20 +1234,27 @@ export function StudioConsole({
                             ['bilibili_audio', 'B站音频'],
                             ['folia', 'Folia 舞台'],
                           ] as Array<[SearchSourceFilter, string]>
-                        ).map(([key, label]) => (
-                          <button
-                            key={key}
-                            type="button"
-                            onClick={() => setSearchSource(key)}
-                            className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                              searchSource === key
-                                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
-                                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                            }`}
-                          >
-                            {label}
-                          </button>
-                        ))}
+                        )
+                          .filter(
+                            ([key]) =>
+                              key === 'auto' ||
+                              !state.rules.enabledSources?.length ||
+                              state.rules.enabledSources.includes(key),
+                          )
+                          .map(([key, label]) => (
+                            <button
+                              key={key}
+                              type="button"
+                              onClick={() => setSearchSource(key)}
+                              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                                searchSource === key
+                                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                              }`}
+                            >
+                              {label}
+                            </button>
+                          ))}
                       </div>
                     </div>
 
@@ -1351,12 +1512,28 @@ export function StudioConsole({
                           }
                           className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
                         >
-                          <option value="auto">智能聚合（全平台优选）</option>
-                          <option value="netease">优先网易云音乐</option>
-                          <option value="qqmusic">优先 QQ 音乐</option>
-                          <option value="kugou">优先酷狗音乐</option>
-                          <option value="bilibili_video">优先 B站视频/音源</option>
-                          <option value="folia">优先 Folia 舞台曲库</option>
+                          {(
+                            [
+                              ['auto', '智能聚合（全平台优选）'],
+                              ['netease', '优先网易云音乐'],
+                              ['qqmusic', '优先 QQ 音乐'],
+                              ['kugou', '优先酷狗音乐'],
+                              ['bilibili_video', '优先 B站视频/音源'],
+                              ['bilibili_audio', '优先 B站音频'],
+                              ['folia', '优先 Folia 舞台曲库'],
+                            ] as Array<[SearchSourceFilter, string]>
+                          )
+                            .filter(
+                              ([key]) =>
+                                key === 'auto' ||
+                                !state.rules.enabledSources?.length ||
+                                state.rules.enabledSources.includes(key),
+                            )
+                            .map(([key, label]) => (
+                              <option key={key} value={key}>
+                                {label}
+                              </option>
+                            ))}
                         </select>
                       </div>
                     </div>
@@ -2126,6 +2303,7 @@ export function StudioConsole({
                   onLogoutKugou={sync.logoutKugou}
                   onSaveFoliaConfig={sync.saveFoliaConfig}
                   onTestFolia={sync.testFoliaConnection}
+                  onUpdateRules={sync.updateRules}
                   onNotify={notify}
                 />
               )}
@@ -2142,6 +2320,7 @@ export function StudioConsole({
                   onSetGlobalHotkeys={desktop.setGlobalHotkeys}
                   onOpenDataFolder={desktop.openDataFolder}
                   onSetPasscode={sync.setPasscode}
+                  onLogoutHost={sync.logoutHost}
                   onBindIdentityCode={sync.bindIdentityCode}
                   onExportConfig={sync.exportConfig}
                   onImportConfig={sync.importConfig}
